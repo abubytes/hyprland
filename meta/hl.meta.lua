@@ -35,6 +35,7 @@
 ---| "window.urgent"
 ---| "workspace.active"
 ---| "workspace.created"
+---| "workspace.created_early"
 ---| "workspace.move_to_monitor"
 ---| "workspace.removed"
 ---| "workspace.special_active"
@@ -44,6 +45,7 @@
 ---| "animations.workspace_wraparound"
 ---| "binds.allow_pin_fullscreen"
 ---| "binds.allow_workspace_cycles"
+---| "binds.client_requested_fs_uses_layout_handler"
 ---| "binds.disable_keybind_grabbing"
 ---| "binds.drag_center_window"
 ---| "binds.drag_threshold"
@@ -137,6 +139,7 @@
 ---| "decoration.blur.passes"
 ---| "decoration.blur.popups"
 ---| "decoration.blur.popups_ignorealpha"
+---| "decoration.blur.proportional"
 ---| "decoration.blur.ripple.duration"
 ---| "decoration.blur.ripple.radius"
 ---| "decoration.blur.ripple.strength"
@@ -315,6 +318,7 @@
 ---| "input.scroll_points"
 ---| "input.sensitivity"
 ---| "input.special_fallthrough"
+---| "input.swallow_focus_click"
 ---| "input.tablet.absolute_region_position"
 ---| "input.tablet.active_area_position"
 ---| "input.tablet.active_area_size"
@@ -348,6 +352,8 @@
 ---| "input.virtualkeyboard.share_states"
 ---| "input_capture.capture_modifiers"
 ---| "input_capture.enforce_barriers"
+---| "layers.allow_new_top_layers_over_existing_fullscreen"
+---| "layers.layers_hog_keyboard_focus"
 ---| "layout.single_window_aspect_ratio"
 ---| "layout.single_window_aspect_ratio_tolerance"
 ---| "master.allow_small_split"
@@ -364,7 +370,6 @@
 ---| "master.slave_count_for_center_master"
 ---| "master.smart_resizing"
 ---| "master.special_scale_factor"
----| "misc.allow_new_top_layers_over_existing_fullscreen"
 ---| "misc.allow_session_lock_restore"
 ---| "misc.always_follow_on_dnd"
 ---| "misc.animate_manual_resizes"
@@ -700,6 +705,7 @@ local __HL_WorkspaceRuleSpec = {}
 ---@field options? string
 ---@field rules? string
 ---@field scroll_factor? number
+---@field sysname any
 ---@field type? "pointer"|"keyboard"|"tablet"|"tablet_pad"|"tablet_tool"|"touch"|"switch"
 ---@field variant? string
 local __HL_Device = {}
@@ -844,12 +850,12 @@ local __HL_Timer = {}
 ---@field content_type string
 ---@field floating boolean
 ---@field focus_history_id integer
----@field fullscreen integer
----@field fullscreen_client integer
----@field fullscreen_handler string
+---@field fullscreen integer|nil
+---@field fullscreen_client integer|nil
+---@field fullscreen_handler string|nil
 ---@field group HL.Group|nil
 ---@field hidden boolean
----@field inhibiting_idle boolean
+---@field inhibiting_idle boolean|nil
 ---@field initial_class string
 ---@field initial_title string
 ---@field layout HL.Window|boolean|integer|number|string|table|nil
@@ -932,6 +938,7 @@ local __HL_WorkspaceRule = {}
 ---@field get_monitor_at fun(x: number|HL.Vec2, y?: number): HL.Monitor|nil
 ---@field get_monitor_at_cursor fun(): HL.Monitor|nil
 ---@field get_monitors fun(options?: HL.GetMonitorsOptions): HL.Monitor[]
+---@field get_scrolling_offset fun(): number | nil
 ---@field get_urgent_window fun(): HL.Window|nil
 ---@field get_window fun(selector: HL.WindowSelector): HL.Window|nil
 ---@field get_windows fun(filters?: HL.WindowQueryFilter): HL.Window[]
@@ -942,6 +949,7 @@ local __HL_WorkspaceRule = {}
 ---@field layer_rule fun(spec: HL.LayerRuleSpec): HL.LayerRule
 ---@field monitor fun(spec: HL.MonitorSpec): nil
 ---@field permission fun(spec: HL.PermissionSpec): nil
+---@field set_scrolling_offset fun(key: number): boolean
 ---@field timer fun(callback: function, opts: HL.TimerOptions): HL.Timer
 ---@field unbind fun(key: string): nil
 ---@field version fun(): string
@@ -1020,6 +1028,7 @@ local __HL_DspWindowNamespace = {}
 ---@field change_id fun(...): HL.Dispatcher
 ---@field move fun(...): HL.Dispatcher
 ---@field rename fun(...): HL.Dispatcher
+---@field show fun(...): HL.Dispatcher
 ---@field swap_monitors fun(...): HL.Dispatcher
 ---@field toggle_special fun(...): HL.Dispatcher
 local __HL_DspWorkspaceNamespace = {}
@@ -1052,6 +1061,7 @@ hl = {}
 ---@field ['animations.workspace_wraparound'] boolean
 ---@field ['binds.allow_pin_fullscreen'] boolean
 ---@field ['binds.allow_workspace_cycles'] boolean
+---@field ['binds.client_requested_fs_uses_layout_handler'] boolean
 ---@field ['binds.disable_keybind_grabbing'] boolean
 ---@field ['binds.drag_center_window'] boolean
 ---@field ['binds.drag_threshold'] integer|boolean
@@ -1145,6 +1155,7 @@ hl = {}
 ---@field ['decoration.blur.passes'] integer|boolean
 ---@field ['decoration.blur.popups'] boolean
 ---@field ['decoration.blur.popups_ignorealpha'] number|boolean
+---@field ['decoration.blur.proportional'] boolean
 ---@field ['decoration.blur.ripple.duration'] number|boolean
 ---@field ['decoration.blur.ripple.radius'] number|boolean
 ---@field ['decoration.blur.ripple.strength'] number|boolean
@@ -1323,6 +1334,7 @@ hl = {}
 ---@field ['input.scroll_points'] string
 ---@field ['input.sensitivity'] number|boolean
 ---@field ['input.special_fallthrough'] boolean
+---@field ['input.swallow_focus_click'] boolean
 ---@field ['input.tablet.absolute_region_position'] boolean
 ---@field ['input.tablet.active_area_position'] HL.Vec2Like
 ---@field ['input.tablet.active_area_size'] HL.Vec2Like
@@ -1356,6 +1368,8 @@ hl = {}
 ---@field ['input.virtualkeyboard.share_states'] integer|boolean
 ---@field ['input_capture.capture_modifiers'] boolean
 ---@field ['input_capture.enforce_barriers'] boolean
+---@field ['layers.allow_new_top_layers_over_existing_fullscreen'] boolean
+---@field ['layers.layers_hog_keyboard_focus'] boolean
 ---@field ['layout.single_window_aspect_ratio'] HL.Vec2Like
 ---@field ['layout.single_window_aspect_ratio_tolerance'] number|boolean
 ---@field ['master.allow_small_split'] boolean
@@ -1372,7 +1386,6 @@ hl = {}
 ---@field ['master.slave_count_for_center_master'] integer|boolean
 ---@field ['master.smart_resizing'] boolean
 ---@field ['master.special_scale_factor'] number|boolean
----@field ['misc.allow_new_top_layers_over_existing_fullscreen'] boolean
 ---@field ['misc.allow_session_lock_restore'] boolean
 ---@field ['misc.always_follow_on_dnd'] boolean
 ---@field ['misc.animate_manual_resizes'] boolean
@@ -1442,7 +1455,7 @@ hl = {}
 ---@field ['scrolling.direction'] string
 ---@field ['scrolling.explicit_column_widths'] string
 ---@field ['scrolling.focus_fit_method'] integer|boolean
----@field ['scrolling.follow_focus'] boolean
+---@field ['scrolling.follow_focus'] integer|boolean
 ---@field ['scrolling.follow_min_visible'] number|boolean
 ---@field ['scrolling.fullscreen_on_one_column'] boolean
 ---@field ['scrolling.wrap_focus'] boolean
@@ -1462,6 +1475,7 @@ local __HL_ConfigValueTypes = {}
 ---@field gestures? HL.ConfigOpt.Gestures
 ---@field group? HL.ConfigOpt.Group
 ---@field misc? HL.ConfigOpt.Misc
+---@field layers? HL.ConfigOpt.Layers
 ---@field binds? HL.ConfigOpt.Binds
 ---@field xwayland? HL.ConfigOpt.Xwayland
 ---@field opengl? HL.ConfigOpt.OpenGL
@@ -1552,6 +1566,7 @@ local __HL_ConfigValueTypes = {}
 ---@field ignore_opacity? boolean
 ---@field new_optimizations? boolean
 ---@field xray? boolean
+---@field proportional? boolean
 ---@field noise? number|boolean
 ---@field contrast? number|boolean
 ---@field brightness? number|boolean
@@ -1664,6 +1679,7 @@ local __HL_ConfigValueTypes = {}
 ---@field natural_scroll? boolean
 ---@field follow_mouse? integer|boolean
 ---@field follow_mouse_threshold? number|boolean
+---@field swallow_focus_click? boolean
 ---@field focus_on_close? integer|boolean
 ---@field mouse_refocus? boolean
 ---@field float_switch_override_focus? integer|boolean
@@ -1808,7 +1824,6 @@ local __HL_ConfigValueTypes = {}
 ---@field name_vk_after_proc? boolean
 ---@field always_follow_on_dnd? boolean
 ---@field layers_hog_keyboard_focus? boolean
----@field allow_new_top_layers_over_existing_fullscreen? boolean
 ---@field animate_manual_resizes? boolean
 ---@field animate_mouse_windowdragging? boolean
 ---@field disable_autoreload? boolean
@@ -1844,6 +1859,10 @@ local __HL_ConfigValueTypes = {}
 ---@class HL.ConfigOpt.Misc.Col
 ---@field splash? string
 
+---@class HL.ConfigOpt.Layers
+---@field allow_new_top_layers_over_existing_fullscreen? boolean
+---@field layers_hog_keyboard_focus? boolean
+
 ---@class HL.ConfigOpt.Binds
 ---@field pass_mouse_when_bound? boolean
 ---@field scroll_event_delay? integer|boolean
@@ -1858,6 +1877,7 @@ local __HL_ConfigValueTypes = {}
 ---@field disable_keybind_grabbing? boolean
 ---@field window_direction_monitor_fallback? boolean
 ---@field allow_pin_fullscreen? boolean
+---@field client_requested_fs_uses_layout_handler? boolean
 ---@field drag_threshold? integer|boolean
 ---@field drag_center_window? boolean
 
@@ -1982,7 +2002,7 @@ local __HL_ConfigValueTypes = {}
 ---@field fullscreen_on_one_column? boolean
 ---@field column_width? number|boolean
 ---@field focus_fit_method? integer|boolean
----@field follow_focus? boolean
+---@field follow_focus? integer|boolean
 ---@field follow_min_visible? number|boolean
 ---@field explicit_column_widths? string
 ---@field direction? string

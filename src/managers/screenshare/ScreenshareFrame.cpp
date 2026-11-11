@@ -29,7 +29,7 @@ using namespace Screenshare;
 using namespace Desktop::View;
 
 static CBox noScreenShareBoxForMonitor(PHLMONITOR pMonitor, const CBox& captureBox, const CBox& logicalBox) {
-    return logicalBox.copy().translate(-pMonitor->m_position).scale(pMonitor->m_scale).translate(-captureBox.pos());
+    return logicalBox.copy().translate(-pMonitor->m_position).scale(pMonitor->m_scale).round().translate(-captureBox.pos());
 }
 
 static bool boxTouchesBuffer(const CBox& box, const Vector2D& bufferSize) {

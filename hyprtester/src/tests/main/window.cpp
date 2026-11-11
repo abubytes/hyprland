@@ -534,6 +534,25 @@ TEST_CASE(pinnedWorkspacesValid) {
     }
 }
 
+TEST_CASE(unpinOntoSpecialWorkspace) {
+    getFromSocket("/dispatch hl.dsp.focus({ workspace = '1339' })");
+
+    SPAWN_KITTY("kitty");
+
+    OK(getFromSocket("/dispatch hl.dsp.window.float({ action = 'set', window = 'class:kitty' })"));
+    OK(getFromSocket("/dispatch hl.dsp.window.pin({ action = 'enable', window = 'class:kitty' })"));
+    OK(getFromSocket("/dispatch hl.dsp.workspace.toggle_special('pinspecial')"));
+    OK(getFromSocket("/dispatch hl.dsp.window.pin({ action = 'disable', window = 'class:kitty' })"));
+
+    {
+        auto str = getFromSocket("/clients");
+        EXPECT(str.contains("special:pinspecial"), true);
+        EXPECT(str.contains("pinned: 0"), true);
+    }
+
+    OK(getFromSocket("/dispatch hl.dsp.workspace.toggle_special('pinspecial')"));
+}
+
 static std::string recordWindowStateUpdates() {
     return getFromSocket(R"(/eval do
         local state = { events = {}, subscriptions = {} }
@@ -1948,8 +1967,8 @@ TEST_CASE(sendFsWindowToAnotherWorkspace) {
     // scroll
     {
         const auto str = getFromSocket("/activewindow");
-        ASSERT_CONTAINS(str, "at: 2,2");
-        ASSERT_CONTAINS(str, "size: 1916,1076");
+        ASSERT_CONTAINS(str, "at: 7,2");
+        ASSERT_CONTAINS(str, "size: 1906,1076");
         ASSERT_CONTAINS(str, "workspace: 4");
         ASSERT_CONTAINS(str, "fullscreen: 1");
         ASSERT_CONTAINS(str, "fullscreenClient: 1");
@@ -1960,8 +1979,8 @@ TEST_CASE(sendFsWindowToAnotherWorkspace) {
     OK(getFromSocket("/dispatch hl.dsp.window.move({ workspace = '5' })"));
     {
         const auto str = getFromSocket("/activewindow");
-        ASSERT_CONTAINS(str, "at: 2,2");
-        ASSERT_CONTAINS(str, "size: 1916,1076");
+        ASSERT_CONTAINS(str, "at: 7,2");
+        ASSERT_CONTAINS(str, "size: 1906,1076");
         ASSERT_CONTAINS(str, "workspace: 5");
         ASSERT_CONTAINS(str, "fullscreen: 1");
         ASSERT_CONTAINS(str, "fullscreenClient: 1");

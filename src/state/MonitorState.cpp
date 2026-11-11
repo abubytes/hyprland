@@ -47,6 +47,27 @@ CMonitorStateTracker::CMonitorStateTracker() {
     m_listeners.layoutChanged = Event::bus()->m_events.monitor.layoutChanged.listen([this]() { rebuildVirtualMonitors(); });
 }
 
+void CMonitorStateTracker::syncActiveMonitors() {
+    // Split-monitor: m_monitors holds split heads built by rebuildVirtualMonitors(), so this must not
+    // clear the list. Drop real outputs that became inactive and append newly active ones that have no
+    // logical representation yet. The next layoutChanged rebuild settles the rest.
+    if (m_rebuilding)
+        return;
+
+    std::erase_if(m_monitors, [](const auto& m) { return !m->isVirtual() && (!m->m_enabled || m->isMirror()); });
+
+    for (const auto& rm : m_realMonitors) {
+        if (!rm->m_enabled || rm->isMirror())
+            continue;
+
+        const bool HAS = std::ranges::any_of(m_monitors, [&rm](const auto& m) { return m == rm || (m->isVirtual() && m->m_parentMonitor.lock() == rm); });
+        if (HAS)
+            continue;
+
+        m_monitors.emplace_back(rm);
+    }
+}
+
 const std::vector<PHLMONITOR>& CMonitorStateTracker::allMonitors() const {
     return m_realMonitors;
 }

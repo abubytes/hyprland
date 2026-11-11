@@ -18,7 +18,6 @@
   hyprgraphics,
   hyprland-protocols,
   hyprland-guiutils,
-  hyprlang,
   hyprutils,
   hyprwayland-scanner,
   hyprwire,
@@ -44,7 +43,6 @@
   pciutils,
   python3,
   re2,
-  sdbus-cpp_2,
   systemd,
   tomlplusplus,
   udis86-hyprland,
@@ -187,7 +185,6 @@ customStdenv.mkDerivation (finalAttrs: {
       hyprcursor
       hyprgraphics
       hyprland-protocols
-      hyprlang
       hyprutils
       hyprwire
       lcms2
@@ -205,7 +202,6 @@ customStdenv.mkDerivation (finalAttrs: {
       pango
       pciutils
       re2
-      sdbus-cpp_2
       tomlplusplus
       udis86-hyprland
       wayland

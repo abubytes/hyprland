@@ -1,6 +1,7 @@
 #include "LuaBindingsInternal.hpp"
 
 #include <lua.h>
+#include <hyprutils/utils/ScopeGuard.hpp>
 
 #include "Check.hpp"
 
@@ -1104,8 +1105,8 @@ static int dsp_focusCurrentOrLast(lua_State* L) {
     return Internal::checkResult(L, CA::focusCurrentOrLast());
 }
 
-static int dsp_changeWorkspace(lua_State* L) {
-    return Internal::checkResult(L, CA::changeWorkspace(std::string(lua_tostring(L, lua_upvalueindex(1)))));
+static int dsp_focusWorkspace(lua_State* L) {
+    return Internal::checkResult(L, CA::changeWorkspace(std::string(lua_tostring(L, lua_upvalueindex(1))), false));
 }
 
 static int dsp_focusWorkspaceOnCurrentMonitor(lua_State* L) {
@@ -1142,7 +1143,7 @@ static int hlFocus(lua_State* L) {
         if (onCurrentMon.value_or(false))
             lua_pushcclosure(L, dsp_focusWorkspaceOnCurrentMonitor, 1);
         else
-            lua_pushcclosure(L, dsp_changeWorkspace, 1);
+            lua_pushcclosure(L, dsp_focusWorkspace, 1);
 
         return 1;
     }
@@ -1193,7 +1194,9 @@ static int dsp_toggleSpecial(lua_State* L) {
     if (!ws)
         return Internal::dispatcherError(L, "Could not resolve special workspace", ERR, C_UNAVAIL);
 
-    return Internal::checkResult(L, CA::toggleSpecial(ws));
+    const auto res = Internal::checkResult(L, CA::toggleSpecial(ws));
+    ws->ready();
+    return res;
 }
 
 static int dsp_renameWorkspace(lua_State* L) {
@@ -1314,6 +1317,26 @@ static int hlWorkspaceSwapMonitors(lua_State* L) {
     return 1;
 }
 
+static int dsp_showWorkspace(lua_State* L) {
+    const auto TARGET = State::Workspace::resolver()->getWorkspaceTargetFromString(lua_tostring(L, lua_upvalueindex(1)));
+    if (!TARGET.valid())
+        return Internal::dispatcherError(L, "Invalid workspace", ERR, C_INVARG);
+    const auto PWORKSPACE = State::Workspace::state()->find(TARGET);
+    if (!PWORKSPACE)
+        return Internal::dispatcherError(L, "Workspace not found", WARN, C_NOTFOUND);
+    return Internal::checkResult(L, CA::changeWorkspace(PWORKSPACE, true));
+}
+
+static int hlWorkspaceShow(lua_State* L) {
+    if (!lua_istable(L, 1))
+        return Internal::configError(L, "hl.workspace.show: expected a table, e.g. { workspace }");
+
+    auto wsStr = Internal::tableOptWorkspaceSelector(L, 1, "workspace", "hl.workspace.show");
+    lua_pushstring(L, wsStr->c_str());
+    lua_pushcclosure(L, dsp_showWorkspace, 1);
+    return 1;
+}
+
 void Internal::registerDispatcherBindings(lua_State* L) {
     lua_newtable(L);
 
@@ -1361,6 +1384,7 @@ void Internal::registerDispatcherBindings(lua_State* L) {
         Internal::setDispatcherFn(L, "rename", hlWorkspaceRename, 1);
         Internal::setDispatcherFn(L, "change_id", hlWorkspaceChangeID, 1);
         Internal::setDispatcherFn(L, "move", hlWorkspaceMove, 1);
+        Internal::setDispatcherFn(L, "show", hlWorkspaceShow, 1);
         Internal::setDispatcherFn(L, "swap_monitors", hlWorkspaceSwapMonitors, 1);
         Internal::setDispatcherFn(L, "toggle_special", hlWorkspaceToggleSpecial, 1);
         lua_setfield(L, -2, "workspace");

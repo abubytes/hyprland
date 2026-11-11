@@ -148,7 +148,7 @@ static std::string dirToString(Math::eDirection dir) {
     }
 }
 
-static PHLWORKSPACE findOrCreateWorkspace(const State::Workspace::STarget target) {
+static PHLWORKSPACE findOrCreateWorkspace(const State::Workspace::STarget target, bool isEmpty) {
     if (!target.valid())
         return nullptr;
 
@@ -156,15 +156,15 @@ static PHLWORKSPACE findOrCreateWorkspace(const State::Workspace::STarget target
     if (!ws) {
         const auto PMONITOR = Desktop::focusState()->monitor();
         if (PMONITOR)
-            ws = State::Workspace::state()->create(target, PMONITOR, false);
+            ws = State::Workspace::state()->create(target, PMONITOR, isEmpty);
     }
 
     return ws;
 }
 
-static PHLWORKSPACE findOrCreateWorkspace(const std::string& args) {
+static PHLWORKSPACE findOrCreateWorkspace(const std::string& args, bool isEmpty) {
     const auto TARGET = State::Workspace::resolver()->getWorkspaceTargetFromString(args);
-    return findOrCreateWorkspace(TARGET);
+    return findOrCreateWorkspace(TARGET, isEmpty);
 }
 
 static PHLWORKSPACE resolveWorkspaceForChange(const std::string& args) {
@@ -176,7 +176,7 @@ static PHLWORKSPACE resolveWorkspaceForChange(const std::string& args) {
 
     const auto PCURRENTWORKSPACE = PMONITOR->m_activeWorkspace;
 
-    auto       ws = findOrCreateWorkspace(args);
+    auto       ws = findOrCreateWorkspace(args, true);
     if (!ws)
         return nullptr;
 
@@ -188,7 +188,7 @@ static PHLWORKSPACE resolveWorkspaceForChange(const std::string& args) {
         const auto PREVIOUS = *PBACKANDFORTH == 2 ? Desktop::History::workspaceTracker()->previousWorkspace(PCURRENTWORKSPACE, PMONITOR) :
                                                     Desktop::History::workspaceTracker()->previousWorkspace(PCURRENTWORKSPACE);
 
-        auto       pPrevWorkspace = findOrCreateWorkspace(PREVIOUS.target);
+        auto       pPrevWorkspace = findOrCreateWorkspace(PREVIOUS.target, true);
         if (!pPrevWorkspace)
             return ws;
 
@@ -307,7 +307,8 @@ ActionResult Actions::pinWindow(eTogglableAction action, std::optional<PHLWINDOW
     if (!PMONITOR)
         return actionError("Window has no monitor", eActionErrorLevel::WARNING, eActionErrorCode::INVALID_STATE);
 
-    if (!PMONITOR->m_activeWorkspace || !PMONITOR->m_activeWorkspace->space())
+    const auto TARGETWORKSPACE = PMONITOR->getCurrentWorkspace();
+    if (!TARGETWORKSPACE || !TARGETWORKSPACE->space())
         return actionError("Monitor has no active workspace", eActionErrorLevel::WARNING, eActionErrorCode::INVALID_STATE);
 
     const auto LAYOUTTARGET = window->layoutTarget();
@@ -322,7 +323,7 @@ ActionResult Actions::pinWindow(eTogglableAction action, std::optional<PHLWINDOW
     window->updateFullscreenInputState();
     *window->presentation().alpha(Desktop::View::WINDOW_ALPHA_FULLSCREEN) = window->isBlockedByFullscreen() ? 0.F : 1.F;
 
-    LAYOUTTARGET->assignToSpace(PMONITOR->m_activeWorkspace->space());
+    LAYOUTTARGET->assignToSpace(TARGETWORKSPACE->space());
     window->m_ruleApplicator->propertiesChanged(Desktop::Rule::RULE_PROP_PINNED);
 
     const auto PWORKSPACE = window->m_workspace;
@@ -438,7 +439,11 @@ ActionResult Actions::moveToWorkspace(PHLWORKSPACE ws, bool silent, std::optiona
 }
 
 ActionResult Actions::moveToWorkspace(const std::string& ws, bool silent, std::optional<PHLWINDOW> w) {
-    return Actions::moveToWorkspace(findOrCreateWorkspace(ws), silent, w);
+    const auto WORKSPACE = findOrCreateWorkspace(ws, false);
+    const auto res       = Actions::moveToWorkspace(WORKSPACE, silent, w);
+    if (WORKSPACE)
+        WORKSPACE->ready();
+    return res;
 }
 
 ActionResult Actions::moveFocus(Math::eDirection dir) {
@@ -777,7 +782,7 @@ ActionResult Actions::alterZOrder(const std::string& mode, std::optional<PHLWIND
 
 template <typename T>
 static void parsePropTrivial(Desktop::Types::COverridableVar<T>& prop, const std::string& s) {
-    static_assert(std::is_same_v<T, bool> || std::is_same_v<T, Hyprlang::INT> || std::is_same_v<T, int> || std::is_same_v<T, Hyprlang::FLOAT> || std::is_same_v<T, std::string>,
+    static_assert(std::is_same_v<T, bool> || std::is_same_v<T, Config::INTEGER> || std::is_same_v<T, int> || std::is_same_v<T, Config::FLOAT> || std::is_same_v<T, std::string>,
                   "Invalid type passed to parsePropTrivial");
 
     if (s == "unset") {
@@ -791,13 +796,13 @@ static void parsePropTrivial(Desktop::Types::COverridableVar<T>& prop, const std
                 prop.increment(true, Desktop::Types::PRIORITY_SET_PROP);
             else
                 prop = Desktop::Types::COverridableVar<T>(truthy(s), Desktop::Types::PRIORITY_SET_PROP);
-        } else if constexpr (std::is_same_v<T, Hyprlang::INT> || std::is_same_v<T, int>) {
+        } else if constexpr (std::is_same_v<T, Config::INTEGER> || std::is_same_v<T, int>) {
             if (s.starts_with("relative")) {
                 const auto VAL = std::stoi(s.substr(s.find(' ') + 1));
                 prop.increment(VAL, Desktop::Types::PRIORITY_SET_PROP);
             } else
                 prop = Desktop::Types::COverridableVar<T>(std::stoull(s), Desktop::Types::PRIORITY_SET_PROP);
-        } else if constexpr (std::is_same_v<T, Hyprlang::FLOAT>) {
+        } else if constexpr (std::is_same_v<T, Config::FLOAT>) {
             if (s.starts_with("relative")) {
                 const auto VAL = std::stof(s.substr(s.find(' ') + 1));
                 prop.increment(VAL, Desktop::Types::PRIORITY_SET_PROP);
@@ -1019,7 +1024,7 @@ ActionResult Actions::setGroupActive(int index, std::optional<PHLWINDOW> w) {
     return {};
 }
 
-ActionResult Actions::changeWorkspace(PHLWORKSPACE ws) {
+ActionResult Actions::changeWorkspace(PHLWORKSPACE ws, bool noFocus) {
     if (!ws)
         return actionError("Invalid workspace", eActionErrorLevel::WARNING, eActionErrorCode::NO_TARGET);
 
@@ -1044,11 +1049,18 @@ ActionResult Actions::changeWorkspace(PHLWORKSPACE ws) {
 
     updateRelativeCursorCoords();
 
-    Desktop::focusState()->rawMonitorFocus(PMONITORWORKSPACEOWNER);
+    if (!noFocus)
+        Desktop::focusState()->rawMonitorFocus(PMONITORWORKSPACEOWNER);
 
     if (*PHIDESPECIALONWORKSPACECHANGE)
         PMONITORWORKSPACEOWNER->setSpecialWorkspace(nullptr);
-    PMONITORWORKSPACEOWNER->changeWorkspace(ws, false, true);
+    PMONITORWORKSPACEOWNER->changeWorkspace(ws, false, true, noFocus);
+
+    if (noFocus) {
+        // Everything else is only relevant when we want to change the focus.
+        // Thus, when `noFocus` is `true`, we can exit early here.
+        return {};
+    }
 
     if (PMONITOR != PMONITORWORKSPACEOWNER) {
         Vector2D middle  = PMONITORWORKSPACEOWNER->middle();
@@ -1067,8 +1079,6 @@ ActionResult Actions::changeWorkspace(PHLWORKSPACE ws) {
     if (!g_pInputManager->m_lastFocusOnLS) {
         if (Desktop::focusState()->surface())
             g_pInputManager->sendMotionEventsToFocused();
-        else
-            g_pInputManager->simulateMouseMovement();
     }
 
     const static auto PWARPONWORKSPACECHANGE = CConfigValue<Config::INTEGER>("cursor:warp_on_change_workspace");
@@ -1087,8 +1097,12 @@ ActionResult Actions::changeWorkspace(PHLWORKSPACE ws) {
     return {};
 }
 
-ActionResult Actions::changeWorkspace(const std::string& ws) {
-    return Actions::changeWorkspace(resolveWorkspaceForChange(ws));
+ActionResult Actions::changeWorkspace(const std::string& ws, bool noFocus) {
+    const auto WORKSPACE = resolveWorkspaceForChange(ws);
+    const auto res       = Actions::changeWorkspace(WORKSPACE, noFocus);
+    if (WORKSPACE)
+        WORKSPACE->ready();
+    return res;
 }
 
 ActionResult Actions::renameWorkspace(PHLWORKSPACE ws, const std::string& s) {
@@ -1148,7 +1162,11 @@ ActionResult Actions::changeWorkspaceOnCurrentMonitor(PHLWORKSPACE ws) {
 }
 
 ActionResult Actions::changeWorkspaceOnCurrentMonitor(const std::string& ws) {
-    return Actions::changeWorkspaceOnCurrentMonitor(resolveWorkspaceForChange(ws));
+    const auto WORKSPACE = resolveWorkspaceForChange(ws);
+    const auto res       = Actions::changeWorkspaceOnCurrentMonitor(WORKSPACE);
+    if (WORKSPACE)
+        WORKSPACE->ready();
+    return res;
 }
 
 ActionResult Actions::toggleSpecial(PHLWORKSPACE special) {
@@ -1793,7 +1811,7 @@ ActionResult Actions::cycleNext(const bool next, std::optional<bool> onlyTiled, 
 }
 
 ActionResult Actions::moveIntoOrCreateGroup(Math::eDirection dir, std::optional<PHLWINDOW> w) {
-    static auto PIGNOREGROUPLOCK = CConfigValue<Hyprlang::INT>("binds:ignore_group_lock");
+    static auto PIGNOREGROUPLOCK = CConfigValue<Config::INTEGER>("binds:ignore_group_lock");
 
     if (!*PIGNOREGROUPLOCK && Desktop::windowState()->groupsLocked())
         return {};
