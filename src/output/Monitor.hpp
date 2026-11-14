@@ -156,7 +156,8 @@ namespace Monitor {
         // On a split head: whether it is that maximized head, or a sibling hidden behind it.
         // Hidden heads keep their workspaces, windows, layer surfaces and wl_output, but are
         // not rendered, not hit by the pointer and never take focus.
-        std::string m_maximizedSplit;
+        std::string m_maximizedSplit;        // requested
+        std::string m_appliedMaximizedSplit; // applied by the last rebuild and announced over IPC
         bool        m_splitMaximized = false;
         bool        m_splitHidden    = false;
 

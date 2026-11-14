@@ -165,8 +165,9 @@ void CSessionLockManager::onLockscreenRenderedOnMonitor(uint64_t id) {
         return;
 
     m_sessionLock->lockedMonitors.emplace(id);
-    const bool LOCKED =
-        std::ranges::all_of(State::monitorState()->monitors(), [this](auto m) { return !m->m_enabled || !m->m_dpmsStatus || m_sessionLock->lockedMonitors.contains(m->m_id); });
+    // split maximize: a hidden split head never renders a lock frame; its maximized sibling covers it
+    const bool LOCKED = std::ranges::all_of(State::monitorState()->monitors(),
+                                            [this](auto m) { return !m->m_enabled || !m->m_dpmsStatus || m->m_splitHidden || m_sessionLock->lockedMonitors.contains(m->m_id); });
 
     if (LOCKED && m_sessionLock->lock->good()) {
         removeSendLockedTimer();

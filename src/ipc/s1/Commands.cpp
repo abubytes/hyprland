@@ -317,7 +317,7 @@ std::string CCommandFormatter::getMonitorData(PHLMONITOR m, eHyprCtlOutputFormat
             tf(!m->m_enabled),
             formatToString(m->m_output->state->state().drmFormat),
             m->m_mirrorOf ? std::format("{}", m->m_mirrorOf->m_id) : "none",
-            escapeJSONStrings(m->isVirtual() && m->physicalMonitor() ? m->physicalMonitor()->m_name : ""),
+            escapeJSONStrings(m->isVirtual() && m->physicalMonitor() ? m->physicalMonitor()->m_name : "none"),
             tf(m->m_splitMaximized),
             tf(m->m_splitHidden),
             availableModesForOutput(m, format), (NCMType::toString(m->m_cmType)), (m->m_sdrBrightness), (m->m_sdrSaturation), (m->m_sdrMinLuminance), (m->m_sdrMaxLuminance),

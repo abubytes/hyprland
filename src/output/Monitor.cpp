@@ -409,13 +409,8 @@ void CMonitor::onDisconnect(bool destroy) {
         g_pHyprRenderer->glBackend()->destroyMonitorResources(m_self);
 
     // Cleanup everything. Move windows back, snap cursor, shit.
-    PHLMONITOR BACKUPMON = nullptr;
-    for (auto const& m : State::monitorState()->monitors()) {
-        if (m.get() != this) {
-            BACKUPMON = m;
-            break;
-        }
-    }
+    // split maximize: prefer a monitor that is on screen over a hidden split head
+    PHLMONITOR BACKUPMON = State::monitorState()->firstShownMonitorExcept(this);
 
     // remove mirror
     if (m_mirrorOf) {
@@ -1319,13 +1314,8 @@ void CMonitor::setMirror(const std::string& mirrorOf) {
 
         State::Workspace::monitorConnected(m_self.lock());
     } else {
-        PHLMONITOR BACKUPMON = nullptr;
-        for (auto const& m : State::monitorState()->monitors()) {
-            if (m.get() != this) {
-                BACKUPMON = m;
-                break;
-            }
-        }
+        // split maximize: prefer a monitor that is on screen over a hidden split head
+        PHLMONITOR BACKUPMON = State::monitorState()->firstShownMonitorExcept(this);
 
         // move all the WS
         std::vector<PHLWORKSPACE> wspToMove;

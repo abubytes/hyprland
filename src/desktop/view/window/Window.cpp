@@ -1020,6 +1020,10 @@ void CWindow::onConfigureRequest(const CBox& box) {
 }
 
 void CWindow::warpCursor(bool force) {
+    // split maximize: never pull the cursor onto a window that is hidden behind a maximized head
+    if (State::monitorState()->splitHidden(m_self.lock()))
+        return;
+
     static auto PERSISTENTWARPS        = CConfigValue<Config::INTEGER>("cursor:persistent_warps");
     const auto  coords                 = m_relativeCursorCoordsOnLastWarp;
     m_relativeCursorCoordsOnLastWarp.x = -1; // reset m_vRelativeCursorCoordsOnLastWarp

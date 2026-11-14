@@ -235,6 +235,11 @@ WP<Render::GL::CHyprOpenGLImpl> IHyprRenderer::glBackend() {
 }
 
 bool IHyprRenderer::shouldRenderWindow(PHLWINDOW pWindow, PHLMONITOR pMonitor) {
+    // split maximize: nothing on a hidden split head is drawn, pinned windows included (they would
+    // otherwise show through, since the hidden head's box overlaps its maximized sibling)
+    if (State::monitorState()->splitHidden(pWindow))
+        return false;
+
     if (!pWindow->presentation().visibleOnMonitor(pMonitor))
         return false;
 
@@ -303,6 +308,9 @@ bool IHyprRenderer::shouldRenderWindow(PHLWINDOW pWindow) {
     if (!validMapped(pWindow))
         return false;
 
+    if (State::monitorState()->splitHidden(pWindow))
+        return false;
+
     const auto PWORKSPACE = pWindow->m_workspace;
 
     if (!pWindow->m_workspace)
@@ -336,6 +344,9 @@ bool IHyprRenderer::shouldRenderMonitor(PHLMONITOR monitor) {
 }
 
 bool IHyprRenderer::shouldRenderWindowInScene(PHLWINDOW window, PHLMONITOR monitor, PHLWORKSPACE workspace, eSceneMode mode) {
+    if (State::monitorState()->splitHidden(window))
+        return false;
+
     if (mode == eSceneMode::MONITOR)
         return sceneSelectsWindow(mode, {.monitorVisible = shouldRenderWindow(window, monitor)});
 

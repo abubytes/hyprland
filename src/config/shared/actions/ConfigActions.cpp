@@ -539,6 +539,11 @@ ActionResult Actions::focus(PHLWINDOW window) {
     if (!window)
         return {};
 
+    // split maximize: same answer as focusing the hidden monitor itself
+    if (State::monitorState()->splitHidden(window))
+        return actionError(std::format("Window {} is on monitor {}, hidden by a maximized split", window, window->m_monitor->m_name), eActionErrorLevel::WARNING,
+                           eActionErrorCode::NO_TARGET);
+
     const auto PWORKSPACE = window->m_workspace;
     if (!PWORKSPACE)
         return actionError("Window has no workspace", eActionErrorLevel::WARNING, eActionErrorCode::INVALID_STATE);
@@ -1061,6 +1066,11 @@ ActionResult Actions::changeWorkspace(PHLWORKSPACE ws, bool noFocus) {
         // Thus, when `noFocus` is `true`, we can exit early here.
         return {};
     }
+
+    // split maximize: the workspace was switched on a hidden head; it shows up there on restore, but
+    // neither focus nor the cursor go there now
+    if (PMONITOR != PMONITORWORKSPACEOWNER && PMONITORWORKSPACEOWNER->m_splitHidden)
+        return {};
 
     if (PMONITOR != PMONITORWORKSPACEOWNER) {
         Vector2D middle  = PMONITORWORKSPACEOWNER->middle();

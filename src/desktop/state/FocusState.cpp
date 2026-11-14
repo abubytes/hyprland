@@ -1,4 +1,5 @@
 #include "FocusState.hpp"
+#include "../../state/MonitorState.hpp"
 #include "../view/window/WindowFullscreenPolicy.hpp"
 #include "../view/window/WindowGroupMembership.hpp"
 #include "../view/window/Window.hpp"
@@ -102,13 +103,21 @@ void CFocusState::rawWindowFocus(PHLWINDOW pWindow, eFocusReason reason, SP<CWLS
     if (pWindow == m_focusWindow && surface == m_focusSurface && m_focusSurface)
         return;
 
+    // split maximize: windows on a hidden split head (pinned ones included) stay where they are,
+    // untouched and unfocusable, until the split is restored. Refuse before anything below can
+    // raise the window, rewrite a pinned window's workspace or switch the hidden head's workspace.
+    if (pWindow && State::monitorState()->splitHidden(pWindow)) {
+        LOG(Log::DEBUG, "Refusing keyboard focus to {}: its monitor is hidden by a maximized split", pWindow);
+        return;
+    }
+
     if (!pWindow || !pWindow->priorityFocus()) {
         if (g_pSessionLockManager->isSessionLocked()) {
             LOG(Log::DEBUG, "Refusing a keyboard focus to a window because of a sessionlock");
             return;
         }
 
-        if (!g_pInputManager->m_exclusiveKeyboardLSes.empty()) {
+        if (g_pInputManager->hasExclusiveKeyboardLS()) {
             LOG(Log::DEBUG, "Refusing a keyboard focus to a window because of an exclusive ls");
             return;
         }
@@ -166,13 +175,6 @@ void CFocusState::rawWindowFocus(PHLWINDOW pWindow, eFocusReason reason, SP<CWLS
         pWindow->m_workspace = m_focusMonitor->m_activeWorkspace;
 
     const auto PMONITOR = pWindow->m_monitor.lock();
-
-    // split maximize: windows on a hidden split head stay where they are, untouched and unfocusable,
-    // until the split is restored. Switching the hidden head's workspace below would not show them.
-    if (PMONITOR && PMONITOR->m_splitHidden && !(pWindow->m_state & Desktop::View::WINDOW_STATE_PINNED)) {
-        LOG(Log::DEBUG, "Refusing keyboard focus to a window on split-hidden monitor {}", PMONITOR->m_name);
-        return;
-    }
 
     if (!pWindow->m_workspace || !pWindow->m_workspace->visible()) {
         const auto PWORKSPACE = pWindow->m_workspace;
@@ -241,6 +243,12 @@ void CFocusState::rawSurfaceFocus(SP<CWLSurfaceResource> pSurface, PHLWINDOW pWi
 
     if (g_pSessionLockManager->isSessionLocked() && pSurface && !g_pSessionLockManager->isSurfaceSessionLock(pSurface))
         return;
+
+    // split maximize: nothing on a hidden split head (window, popup or layer) takes keyboard focus
+    if (pSurface && State::monitorState()->splitHidden(pSurface)) {
+        LOG(Log::DEBUG, "Refusing keyboard focus to surface {:x}: it is on a monitor hidden by a maximized split", rc<uintptr_t>(pSurface.get()));
+        return;
+    }
 
     if (g_pSeatManager->m_seatGrab && !g_pSeatManager->m_seatGrab->accepts(pSurface)) {
         LOG(Log::DEBUG, "surface {:x} won't receive kb focus because grab rejected it", rc<uintptr_t>(pSurface.get()));

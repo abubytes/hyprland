@@ -194,6 +194,7 @@ class CInputManager {
 
     // Exclusive layer surfaces
     std::vector<PHLLSREF> m_exclusiveKeyboardLSes;
+    bool                  hasExclusiveKeyboardLS() const;
 
     // constraints
     CPointerConstraintController&       pointerConstraints();

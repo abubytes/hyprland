@@ -331,6 +331,11 @@ bool CWindowPresentation::isInCurvedCorner(double x, double y) {
 }
 
 bool CWindowPresentation::visibleOnMonitor(PHLMONITOR monitor) {
+    // split maximize: a window on a hidden split head is on no screen, even though the hidden head's
+    // box overlaps its maximized sibling (render passes, pinned windows, screenshare masks, scanout)
+    if (const auto OWNER = m_window.m_monitor.lock(); OWNER && OWNER->m_splitHidden)
+        return false;
+
     CBox windowBox = {m_window.position(IGeometric::GEOMETRIC_CURRENT), m_window.size(IGeometric::GEOMETRIC_CURRENT)};
 
     if (m_window.isFloating())

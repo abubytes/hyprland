@@ -78,6 +78,10 @@ Vector2D CHyprXWaylandManager::waylandToXWaylandCoords(const Vector2D& coord, PH
     if (!pMonitor) {
         double bestDistance = __FLT_MAX__;
         for (const auto& m : State::monitorState()->monitors()) {
+            // split maximize: a hidden split head overlaps its maximized sibling; never map through it
+            if (m->m_splitHidden)
+                continue;
+
             const auto SIZ = *PXWLFORCESCALEZERO ? m->m_transformedSize : m->m_size;
 
             double     distance = vecToRectDistanceSquared(coord, {m->m_position.x, m->m_position.y}, {m->m_position.x + SIZ.x - 1, m->m_position.y + SIZ.y - 1});
@@ -115,6 +119,10 @@ Vector2D CHyprXWaylandManager::xwaylandToWaylandCoords(const Vector2D& coord, PH
     if (!pMonitor) {
         double bestDistance = __FLT_MAX__;
         for (const auto& m : State::monitorState()->monitors()) {
+            // split maximize: a hidden split head overlaps its maximized sibling; never map through it
+            if (m->m_splitHidden)
+                continue;
+
             const auto SIZ = *PXWLFORCESCALEZERO ? m->m_transformedSize : m->m_size;
 
             double     distance =

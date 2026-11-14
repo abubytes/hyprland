@@ -245,12 +245,18 @@ static int dsp_dpms(lua_State* L) {
 }
 
 static int dsp_splitMaximize(lua_State* L) {
-    auto                      action = sc<CA::eTogglableAction>((int)lua_tonumber(L, lua_upvalueindex(1)));
+    auto                      action = sc<CA::eTogglableAction>(sc<int>(lua_tonumber(L, lua_upvalueindex(1))));
     std::optional<PHLMONITOR> mon    = std::nullopt;
 
     if (!lua_isnil(L, lua_upvalueindex(2))) {
+        const std::string NAME = lua_tostring(L, lua_upvalueindex(2));
+
+        // the physical output name of a split monitor would otherwise silently select its first head
+        if (const auto PHYSICAL = State::monitorState()->query().name(NAME).includeDisabled(true).run(); PHYSICAL && !PHYSICAL->m_virtualMonitors.empty())
+            return Internal::dispatcherError(L, std::format("hl.dsp.split_maximize: {} is a split output; name one of its heads, e.g. {}~1", NAME, NAME), WARN, C_INVARG);
+
         // by name/id/selector: an explicit name also reaches a currently hidden split head
-        auto m = State::monitorState()->query().relativeTo(Desktop::focusState()->monitor()).configString(lua_tostring(L, lua_upvalueindex(2))).run();
+        auto m = State::monitorState()->query().relativeTo(Desktop::focusState()->monitor()).configString(NAME).run();
         if (!m)
             return Internal::dispatcherError(L, "hl.dsp.split_maximize: monitor not found", WARN, C_NOTFOUND);
         mon = m;
@@ -373,7 +379,7 @@ static int hlSplitMaximize(lua_State* L) {
     if (lua_istable(L, 1))
         monStr = Internal::tableOptMonitorSelector(L, 1, "monitor", "hl.dsp.split_maximize");
 
-    lua_pushnumber(L, (int)action);
+    lua_pushnumber(L, sc<int>(action));
     if (monStr)
         lua_pushstring(L, monStr->c_str());
     else

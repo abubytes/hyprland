@@ -1850,8 +1850,14 @@ void CInputManager::refocusPointer() {
     mouseMoveUnified(Time::millis(Time::steadyNow()), false, false, std::nullopt, true);
 }
 
+bool CInputManager::hasExclusiveKeyboardLS() const {
+    // split maximize: a keyboard-exclusive layer on a hidden split head is not on screen and must not
+    // keep every visible window from taking focus
+    return std::ranges::any_of(m_exclusiveKeyboardLSes, [](const auto& ls) { return ls && !State::monitorState()->splitHidden(ls.lock()); });
+}
+
 bool CInputManager::refocusLastWindow(PHLMONITOR pMonitor) {
-    if (!m_exclusiveKeyboardLSes.empty()) {
+    if (hasExclusiveKeyboardLS()) {
         LOG(Log::DEBUG, "CInputManager::refocusLastWindow: ignoring, exclusive LS present.");
         return false;
     }

@@ -60,6 +60,10 @@ PHLWINDOW CViewHitTester::windowAtInternal(const Vector2D& pos, uint16_t propert
             if (ONLY_PRIORITY && !w->priorityFocus())
                 continue;
 
+            // split maximize: a pinned window on a hidden split head is not on screen
+            if (State::monitorState()->splitHidden(w))
+                continue;
+
             if (w->isFloating() && w->mapped() && w->acceptsInput() && !w->shouldntFocus() && (w->m_state & WINDOW_STATE_PINNED) &&
                 !w->m_ruleApplicator->noFocus().valueOrDefault() && w != ignoreWindow && !isShadowedByModal(w)) {
                 const auto BB  = w->getWindowBoxUnified(properties);

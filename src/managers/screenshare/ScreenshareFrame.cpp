@@ -141,6 +141,12 @@ eScreenshareError CScreenshareFrame::share(SP<IHLBuffer> buffer, const CRegion& 
         return ERROR_STOPPED;
     }
 
+    // split maximize: a hidden split head's capture returns what is on screen in its box, i.e. that
+    // slice of the maximized head. Its box overlaps the maximized head, and capture tools composite
+    // every output intersecting the requested area (plain `grim`, `grim -o <maximized head>`, region
+    // grabs), so failing here would break all of them and the hidden head's own content would paint
+    // over the maximized head in their result.
+
     if UNLIKELY (m_session->m_type == SHARE_WINDOW && !validMapped(m_session->m_window)) {
         LOG(Log::ERR, "Client requested sharing of window that is gone or not shareable!");
         m_failed = true;

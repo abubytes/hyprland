@@ -53,8 +53,16 @@ class CHyprlandPolicyContext final : public IPolicyContext {
         std::vector<SMonitorSnapshot> snapshots;
         snapshots.reserve(State::monitorState()->monitors().size() + 1);
 
-        for (const auto& monitor : State::monitorState()->monitors())
-            snapshots.emplace_back(monitorSnapshot(monitor));
+        // split maximize: hidden split heads go last, so "first other monitor" picks (backup monitor on
+        // disconnect) land on something on screen
+        for (const auto& monitor : State::monitorState()->monitors()) {
+            if (!monitor->m_splitHidden)
+                snapshots.emplace_back(monitorSnapshot(monitor));
+        }
+        for (const auto& monitor : State::monitorState()->monitors()) {
+            if (monitor->m_splitHidden)
+                snapshots.emplace_back(monitorSnapshot(monitor));
+        }
 
         if (m_eventMonitor && std::ranges::none_of(snapshots, [&](const auto& candidate) { return candidate.address == m_eventMonitor->m_name; }))
             snapshots.emplace_back(monitorSnapshot(m_eventMonitor));

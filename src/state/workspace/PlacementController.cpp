@@ -362,7 +362,8 @@ void CPlacementController::moveWorkspaceToMonitor(PHLWORKSPACE pWorkspace, PHLMO
         Animation::Workspace::startAnimation(pWorkspace, Animation::Workspace::ANIMATION_TYPE_IN, true, true);
         pWorkspace->setVisible(true);
 
-        if (!noWarpCursor)
+        // split maximize: no warp into a head that is hidden behind its maximized sibling
+        if (!noWarpCursor && !pMonitor->m_splitHidden)
             Pointer::mgr()->warpTo(pMonitor->m_position + pMonitor->m_transformedSize / 2.F);
 
         g_pInputManager->sendMotionEventsToFocused();

@@ -23,8 +23,14 @@
 #include "../protocols/XDGOutput.hpp"
 #include "WorkspaceState.hpp"
 #include "../ipc/s2/S2.hpp"
+#include "../managers/SeatManager.hpp"
+#include "../managers/eventLoop/EventLoopManager.hpp"
+#include "../desktop/view/LayerSurface.hpp"
+#include "../desktop/view/Popup.hpp"
+#include "../desktop/view/WLSurface.hpp"
 
 #include <cmath>
+#include <ranges>
 #include <format>
 #include <unordered_map>
 #include <unordered_set>
@@ -46,6 +52,125 @@ CMonitorStateTracker::CMonitorStateTracker() {
     // Split-monitor: the logical (m_monitors) list is a virtual-expanded view of the
     // real outputs. Rebuild it whenever the layout changes.
     m_listeners.layoutChanged = Event::bus()->m_events.monitor.layoutChanged.listen([this]() { rebuildVirtualMonitors(); });
+
+    // Split maximize: every path that can put the focused window or keyboard focus onto a hidden
+    // head (window/workspace moves, focus changes, new windows and layers) ends up here, instead
+    // of each caller having to know about hidden heads.
+    m_listeners.windowMoved    = Event::bus()->m_events.window.moveToWorkspace.listen([this](PHLWINDOW, PHLWORKSPACE) { scheduleSplitHiddenFocusCheck(); });
+    m_listeners.workspaceMoved = Event::bus()->m_events.workspace.moveToMonitor.listen([this](PHLWORKSPACE, PHLMONITOR) { scheduleSplitHiddenFocusCheck(); });
+    m_listeners.keyboardFocus  = Event::bus()->m_events.input.keyboard.focus.listen([this](SP<CWLSurfaceResource>) { scheduleSplitHiddenFocusCheck(); });
+    m_listeners.layerOpened    = Event::bus()->m_events.layer.opened.listen([this](PHLLS) { scheduleSplitHiddenFocusCheck(); });
+    m_listeners.windowOpened   = Event::bus()->m_events.window.open.listen([this](PHLWINDOW) { scheduleSplitHiddenFocusCheck(); });
+}
+
+bool CMonitorStateTracker::anySplitHidden() const {
+    return std::ranges::any_of(m_virtualMonitors, [](const auto& m) { return m && m->m_splitHidden; });
+}
+
+bool CMonitorStateTracker::splitHidden(PHLMONITOR monitor) const {
+    return monitor && monitor->m_splitHidden;
+}
+
+bool CMonitorStateTracker::splitHidden(PHLWINDOW window) const {
+    // pinned windows included: they follow the workspaces of their own monitor, which is hidden
+    return window && splitHidden(window->m_monitor.lock());
+}
+
+bool CMonitorStateTracker::splitHidden(PHLLS layer) const {
+    return layer && splitHidden(layer->m_monitor.lock());
+}
+
+bool CMonitorStateTracker::splitHidden(SP<CWLSurfaceResource> surface) const {
+    if (!surface || !anySplitHidden())
+        return false;
+
+    const auto HLSURFACE = Desktop::View::CWLSurface::fromResource(surface);
+    const auto VIEW      = HLSURFACE ? HLSURFACE->view() : nullptr;
+    if (!VIEW)
+        return false;
+
+    if (const auto WINDOW = Desktop::View::CWindow::fromView(VIEW); WINDOW)
+        return splitHidden(WINDOW);
+
+    if (const auto LAYER = Desktop::View::CLayerSurface::fromView(VIEW); LAYER)
+        return splitHidden(LAYER);
+
+    if (const auto POPUP = Desktop::View::CPopup::fromView(VIEW); POPUP)
+        return splitHidden(POPUP->windowOwner()) || splitHidden(POPUP->layerOwner());
+
+    return false;
+}
+
+PHLMONITOR CMonitorStateTracker::firstShownMonitorExcept(const Monitor::CMonitor* except) const {
+    PHLMONITOR any;
+    for (auto const& m : m_monitors) {
+        if (!m || m.get() == except)
+            continue;
+
+        if (!m->m_splitHidden)
+            return m;
+
+        if (!any)
+            any = m;
+    }
+
+    return any;
+}
+
+void CMonitorStateTracker::scheduleSplitHiddenFocusCheck() {
+    if (m_focusCheckPending || !anySplitHidden() || !g_pEventLoopManager)
+        return;
+
+    m_focusCheckPending = true;
+    g_pEventLoopManager->doLater([this] {
+        m_focusCheckPending = false;
+        enforceSplitHiddenFocus();
+    });
+}
+
+void CMonitorStateTracker::enforceSplitHiddenFocus() {
+    if (g_pCompositor->m_isShuttingDown || m_rebuilding || !anySplitHidden())
+        return;
+
+    const auto WINDOW         = Desktop::focusState()->window();
+    const auto SURFACE        = g_pSeatManager->m_state.keyboardFocus.lock();
+    const bool WINDOW_HIDDEN  = splitHidden(WINDOW);
+    const bool SURFACE_HIDDEN = splitHidden(SURFACE);
+
+    if (!WINDOW_HIDDEN && !SURFACE_HIDDEN)
+        return;
+
+    PHLMONITOR shown = WINDOW_HIDDEN ? WINDOW->m_monitor->splitVisibleMonitor() : Desktop::focusState()->monitor();
+    if (shown && shown->m_splitHidden)
+        shown = shown->splitVisibleMonitor();
+
+    LOG(Log::DEBUG, "[CMonitorStateTracker] split maximize: moving keyboard focus off a hidden split head to {}", shown ? shown->m_name : "<none>");
+
+    // drop first, so the hidden client gets wl_keyboard.leave even if nothing visible wants focus
+    Desktop::focusState()->rawSurfaceFocus(nullptr);
+    if (WINDOW_HIDDEN)
+        Desktop::focusState()->rawWindowFocus(nullptr, Desktop::FOCUS_REASON_OTHER);
+
+    if (shown)
+        Desktop::focusState()->rawMonitorFocus(shown);
+
+    const auto NEXT = shown && shown->m_activeWorkspace ? shown->m_activeWorkspace->getLastFocusedWindow() : nullptr;
+    if (NEXT && validMapped(NEXT) && !splitHidden(NEXT))
+        Desktop::focusState()->fullWindowFocus(NEXT, Desktop::FOCUS_REASON_OTHER);
+    else
+        g_pInputManager->refocus();
+}
+
+void CMonitorStateTracker::resumeExclusiveLayerFocus() {
+    for (auto const& ref : g_pInputManager->m_exclusiveKeyboardLSes | std::views::reverse) {
+        const auto LAYER = ref.lock();
+        if (!LAYER || !LAYER->mapped() || splitHidden(LAYER) || !LAYER->wlSurface() || !LAYER->wlSurface()->resource())
+            continue;
+
+        if (g_pSeatManager->m_state.keyboardFocus != LAYER->wlSurface()->resource())
+            Desktop::focusState()->rawSurfaceFocus(LAYER->wlSurface()->resource());
+        return;
+    }
 }
 
 void CMonitorStateTracker::syncActiveMonitors() {
@@ -225,17 +350,45 @@ static ::Workspace::WorkspaceIDContainer nextFreeWorkspaceID() {
 }
 
 void CMonitorStateTracker::rebuildVirtualMonitors() {
-    if (g_pCompositor->m_isShuttingDown || m_rebuilding)
+    if (g_pCompositor->m_isShuttingDown)
         return;
 
-    m_rebuilding = true;
+    // A split maximize requested while a rebuild runs (Lua hook fired by a focus change inside it)
+    // only changed m_maximizedSplit; run another pass afterwards so it is applied, and announced, once.
+    if (m_rebuilding) {
+        m_rebuildPending = true;
+        return;
+    }
 
+    bool unhid  = false;
+    bool reran  = false;
+    int  passes = 0;
+    do {
+        m_rebuildPending = false;
+        m_rebuilding     = true;
+        rebuildVirtualMonitorsOnce(unhid);
+        m_rebuilding = false;
+        reran        = reran || passes > 0;
+    } while (m_rebuildPending && ++passes < 8 && !g_pCompositor->m_isShuttingDown);
+
+    // listeners that ran during the pass that got superseded saw stale geometry
+    if (reran)
+        Event::bus()->m_events.monitor.layoutChanged.emit();
+
+    if (unhid)
+        resumeExclusiveLayerFocus();
+
+    enforceSplitHiddenFocus();
+}
+
+void CMonitorStateTracker::rebuildVirtualMonitorsOnce(bool& unhid) {
     std::unordered_map<std::string, PHLWORKSPACE> previousActiveWorkspaces;
     std::unordered_map<std::string, PHLMONITOR>   previousVirtualMonitors;
     std::string                                   previousFocusedMonitor;
     std::vector<PHLMONITOR>                       geometryChanged;
-    std::vector<std::string>                      maximizeCleared;
-    std::vector<std::string>                      previouslyMaximized;
+    // split maximize transitions actually applied by this pass: physical output -> maximized head ("" = split shown)
+    std::vector<std::pair<std::string, std::string>> transitions;
+    std::vector<std::string>                         previouslyMaximized;
 
     if (const auto FOCUSED = Desktop::focusState()->monitor())
         previousFocusedMonitor = FOCUSED->m_name;
@@ -251,6 +404,14 @@ void CMonitorStateTracker::rebuildVirtualMonitors() {
         if (m && m->m_splitMaximized && m->m_name.contains('~'))
             previouslyMaximized.emplace_back(m->m_name.substr(0, m->m_name.rfind('~')));
     }
+
+    auto applyMaximize = [&transitions](PHLMONITOR physical) {
+        if (physical->m_appliedMaximizedSplit == physical->m_maximizedSplit)
+            return;
+
+        physical->m_appliedMaximizedSplit = physical->m_maximizedSplit;
+        transitions.emplace_back(physical->m_name, physical->m_maximizedSplit);
+    };
 
     for (auto const& m : m_realMonitors) {
         if (m)
@@ -404,9 +565,9 @@ void CMonitorStateTracker::rebuildVirtualMonitors() {
     for (auto const& realMonitor : m_realMonitors) {
         if (!realMonitor || !realMonitor->m_output || !realMonitor->m_enabled || realMonitor->isMirror() || realMonitor->m_isUnsafeFallback) {
             // split maximize does not outlive the output being disabled or mirrored
-            if (realMonitor && !realMonitor->m_maximizedSplit.empty()) {
+            if (realMonitor) {
                 realMonitor->m_maximizedSplit.clear();
-                maximizeCleared.emplace_back(realMonitor->m_name);
+                applyMaximize(realMonitor);
             }
             continue;
         }
@@ -417,10 +578,8 @@ void CMonitorStateTracker::rebuildVirtualMonitors() {
 
         if (SPLIT_AREAS.empty() || (!HAS_CUSTOM_SPLIT && SPLIT_AREAS.size() <= 1)) {
             // split maximize: the split rule is gone, so there is nothing left to maximize
-            if (!realMonitor->m_maximizedSplit.empty()) {
-                realMonitor->m_maximizedSplit.clear();
-                maximizeCleared.emplace_back(realMonitor->m_name);
-            }
+            realMonitor->m_maximizedSplit.clear();
+            applyMaximize(realMonitor);
 
             m_monitors.emplace_back(realMonitor);
             if (!realMonitor->m_activeWorkspace)
@@ -436,20 +595,21 @@ void CMonitorStateTracker::rebuildVirtualMonitors() {
         };
 
         // split maximize survives rebuilds (reload, hotplug, DPMS) by head name; it clears itself
-        // when the maximized head no longer exists under the current split rule.
+        // when the maximized head no longer exists under the current split rule, or when the rule
+        // leaves a single head (nothing to hide).
         if (!realMonitor->m_maximizedSplit.empty()) {
             bool found = false;
-            for (size_t i = 0; i < SPLIT_AREAS.size() && !found; ++i) {
+            for (size_t i = 0; SPLIT_AREAS.size() > 1 && i < SPLIT_AREAS.size() && !found; ++i) {
                 found = headName(SPLIT_AREAS[i], i) == realMonitor->m_maximizedSplit;
             }
 
-            if (!found) {
+            if (!found)
                 realMonitor->m_maximizedSplit.clear();
-                maximizeCleared.emplace_back(realMonitor->m_name);
-            }
         }
 
-        const auto& MAXIMIZED = realMonitor->m_maximizedSplit;
+        applyMaximize(realMonitor);
+
+        const auto MAXIMIZED = realMonitor->m_maximizedSplit;
 
         for (size_t i = 0; i < SPLIT_AREAS.size(); ++i) {
             const auto& AREA  = SPLIT_AREAS[i];
@@ -492,6 +652,7 @@ void CMonitorStateTracker::rebuildVirtualMonitors() {
 
             const auto OLD_POSITION = monitor->m_position;
             const auto OLD_SIZE     = monitor->m_size;
+            const bool WAS_HIDDEN   = monitor->m_splitHidden;
 
             // split maximize: the maximized head takes the parent's full box; its siblings keep their
             // own split geometry (and wl_output) but are hidden from rendering, input and focus.
@@ -510,6 +671,9 @@ void CMonitorStateTracker::rebuildVirtualMonitors() {
             const auto  XWL_OFFSET         = (monitor->m_position - realMonitor->m_position) * (*PXWLFORCESCALEZERO ? monitor->m_scale : 1.0);
             monitor->setXWaylandPosition((realMonitor->m_xwaylandPosition + XWL_OFFSET).round());
             monitor->setXWaylandScale(realMonitor->m_xwaylandScale);
+
+            if (WAS_HIDDEN && !monitor->m_splitHidden)
+                unhid = true;
 
             if (reused && (OLD_POSITION != monitor->m_position || OLD_SIZE != monitor->m_size))
                 geometryChanged.emplace_back(monitor);
@@ -605,20 +769,18 @@ void CMonitorStateTracker::rebuildVirtualMonitors() {
         m->m_events.modeChanged.emit();
     }
 
-    // the physical output itself went away (unplug): its maximize state went with it. Explicit
-    // toggles post their own event, so only outputs that no longer exist are reported here.
+    // the physical output itself went away (unplug): its maximize state went with it
     for (auto const& name : previouslyMaximized) {
         const bool GONE = std::ranges::none_of(m_realMonitors, [&name](const auto& m) { return m && m->m_name == name; });
-        if (GONE && !std::ranges::contains(maximizeCleared, name))
-            maximizeCleared.emplace_back(name);
+        if (GONE && !std::ranges::contains(transitions, name, &std::pair<std::string, std::string>::first))
+            transitions.emplace_back(name, "");
     }
 
-    for (auto const& name : maximizeCleared) {
-        LOG(Log::DEBUG, "[CMonitorStateTracker] split maximize cleared on {}: split head or output no longer exists", name);
-        IPC::Socket2::sock()->postEvent({.event = "splitmaximize", .data = std::format("{},", name)});
+    // exactly one event per applied transition, in the order they were applied
+    for (auto const& [physical, head] : transitions) {
+        LOG(Log::DEBUG, "[CMonitorStateTracker] split maximize on {}: {}", physical, head.empty() ? std::string{"split shown"} : head);
+        IPC::Socket2::sock()->postEvent({.event = "splitmaximize", .data = std::format("{},{}", physical, head)});
     }
-
-    m_rebuilding = false;
 }
 
 std::expected<bool, std::string> CMonitorStateTracker::setSplitMaximized(PHLMONITOR logical, std::optional<bool> maximize) {
@@ -632,6 +794,9 @@ std::expected<bool, std::string> CMonitorStateTracker::setSplitMaximized(PHLMONI
     if (!PHYSICAL)
         return std::unexpected(std::format("monitor {} has no physical output", logical->m_name));
 
+    if (PHYSICAL->m_virtualMonitors.size() < 2)
+        return std::unexpected(std::format("monitor {} is the only split head of {}, nothing to maximize", logical->m_name, PHYSICAL->m_name));
+
     // toggle restores whenever any head of this output is maximized, so one bind always gets the split back
     const bool WANT   = maximize.value_or(PHYSICAL->m_maximizedSplit.empty());
     const auto TARGET = WANT ? logical->m_name : std::string{};
@@ -639,32 +804,15 @@ std::expected<bool, std::string> CMonitorStateTracker::setSplitMaximized(PHLMONI
     if (PHYSICAL->m_maximizedSplit == TARGET)
         return WANT;
 
-    const auto PREVIOUSLY_FOCUSED = Desktop::focusState()->window();
-
     PHYSICAL->m_maximizedSplit = TARGET;
 
-    LOG(Log::DEBUG, "[CMonitorStateTracker] split maximize on {}: {}", PHYSICAL->m_name, WANT ? TARGET : std::string{"restored"});
-
-    // rebuildVirtualMonitors() applies the geometry; layoutChanged also refreshes every other
-    // split-aware listener (spaces, pointer bounds, xdg-output, input capture, Lua hooks)
+    // rebuildVirtualMonitors() applies the geometry, announces the transition over IPC and moves
+    // keyboard focus off anything that got hidden; layoutChanged also refreshes every other
+    // split-aware listener (spaces, pointer bounds, xdg-output, input capture, Lua hooks).
     Event::bus()->m_events.monitor.layoutChanged.emit();
 
     g_pHyprRenderer->damageMonitor(PHYSICAL);
     PHYSICAL->m_forceFullFrames = std::max(PHYSICAL->m_forceFullFrames, 2);
-
-    // keyboard focus must not stay on a window that just got hidden
-    if (WANT && PREVIOUSLY_FOCUSED && PREVIOUSLY_FOCUSED->m_monitor && PREVIOUSLY_FOCUSED->m_monitor->m_splitHidden) {
-        const auto SHOWN = PREVIOUSLY_FOCUSED->m_monitor->splitVisibleMonitor();
-        const auto NEXT  = SHOWN && SHOWN->m_activeWorkspace ? SHOWN->m_activeWorkspace->getLastFocusedWindow() : nullptr;
-        if (NEXT)
-            Desktop::focusState()->fullWindowFocus(NEXT, Desktop::FOCUS_REASON_OTHER);
-        else {
-            Desktop::focusState()->rawWindowFocus(nullptr, Desktop::FOCUS_REASON_OTHER);
-            g_pInputManager->refocus();
-        }
-    }
-
-    IPC::Socket2::sock()->postEvent({.event = "splitmaximize", .data = std::format("{},{}", PHYSICAL->m_name, TARGET)});
 
     return WANT;
 }

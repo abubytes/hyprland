@@ -13,6 +13,8 @@
 #include "../helpers/signal/Signal.hpp"
 #include "../SharedDefs.hpp"
 
+class CWLSurfaceResource;
+
 namespace State {
     class CMonitorStateTracker : public IMonitorStateTracker {
       public:
@@ -31,6 +33,16 @@ namespace State {
         // physical output, or an error if `logical` is not a split head.
         std::expected<bool, std::string>       setSplitMaximized(PHLMONITOR logical, std::optional<bool> maximize);
 
+        // Split maximize: the one place that answers "is this hidden behind a maximized sibling head".
+        // Focus assignment, rendering, hit-testing and "wait for every monitor" consult these.
+        bool anySplitHidden() const;
+        bool splitHidden(PHLMONITOR monitor) const;
+        bool splitHidden(PHLWINDOW window) const;
+        bool splitHidden(PHLLS layer) const;
+        bool splitHidden(SP<CWLSurfaceResource> surface) const;
+        // first logical monitor other than `except` that is on screen, or any other one if none is
+        PHLMONITOR                             firstShownMonitorExcept(const Monitor::CMonitor* except) const;
+
         void                                   add(PHLMONITOR mon);
         void                                   add(SP<Aquamarine::IOutput> output);
         void                                   remove(PHLMONITOR mon);
@@ -44,13 +56,24 @@ namespace State {
         MONITORID                                  getNextAvailableMonitorID(const std::string& name);
 
         // Split-monitor: rebuilds the logical (virtual) monitor list from the real outputs.
-        // Invoked from the monitor.layoutChanged listener; m_rebuilding guards re-entrancy.
+        // Invoked from the monitor.layoutChanged listener. A request that arrives while a rebuild is
+        // running (e.g. from a Lua hook fired by a focus change inside it) is applied by another pass
+        // right after, never dropped.
         void                                       rebuildVirtualMonitors();
+        void                                       rebuildVirtualMonitorsOnce(bool& unhid);
+
+        // Split maximize: keyboard focus never stays on a hidden head (window, pinned window or layer).
+        void enforceSplitHiddenFocus();
+        void scheduleSplitHiddenFocusCheck();
+        // after a head is shown again, a keyboard-exclusive layer on it gets its focus back
+        void                                       resumeExclusiveLayerFocus();
 
         std::vector<PHLMONITOR>                    m_realMonitors;
         std::vector<PHLMONITOR>                    m_monitors;
         std::vector<PHLMONITOR>                    m_virtualMonitors;
-        bool                                       m_rebuilding = false;
+        bool                                       m_rebuilding        = false;
+        bool                                       m_rebuildPending    = false;
+        bool                                       m_focusCheckPending = false;
 
         std::unordered_map<std::string, MONITORID> m_monitorIDMap;
 
@@ -58,6 +81,13 @@ namespace State {
             CHyprSignalListener monitorAdded;
             CHyprSignalListener monitorRemoved;
             CHyprSignalListener layoutChanged;
+
+            // split maximize: paths that can leave focus on a hidden head
+            CHyprSignalListener windowMoved;
+            CHyprSignalListener workspaceMoved;
+            CHyprSignalListener keyboardFocus;
+            CHyprSignalListener layerOpened;
+            CHyprSignalListener windowOpened;
         } m_listeners;
     };
 
