@@ -1862,7 +1862,11 @@ static std::string dispatchOutput(eHyprCtlOutputFormat format, std::string reque
             return "no backend replied to the request";
 
     } else if (MODE == "destroy" || MODE == "remove") {
-        const auto PMONITOR = State::monitorState()->query().name(vars[2]).run();
+        auto PMONITOR = State::monitorState()->query().name(vars[2]).run();
+
+        // split-monitor: a split physical output is not in the logical list, only its heads are
+        if (!PMONITOR)
+            PMONITOR = State::monitorState()->query().name(vars[2]).includeDisabled(true).run();
 
         if (!PMONITOR)
             return "output not found";
