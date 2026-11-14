@@ -93,6 +93,7 @@ namespace Config::Actions {
     ActionResult toggleSwallow();
     ActionResult setSubmap(const std::string& submap);
     ActionResult dpms(eTogglableAction action, std::optional<PHLMONITOR> mon);
+    ActionResult splitMaximize(eTogglableAction action, std::optional<PHLMONITOR> mon /* focused */);
     ActionResult forceIdle(float seconds);
     ActionResult global(const std::string& action);
     ActionResult event(const std::string& data);

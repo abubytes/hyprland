@@ -166,3 +166,112 @@ TEST_CASE(monitorBackgroundWorkspaceAndXpMode) {
         }
     }
 }
+
+static constexpr const char* TEST_SPLIT_OUTPUT = "HYPRTEST-SPLIT";
+
+static void                  removeSplitTestOutput() {
+    Tests::killAllWindows();
+
+    if (!monitorBlock(TEST_SPLIT_OUTPUT).empty()) {
+        getFromSocket(std::format("/output remove {}", TEST_SPLIT_OUTPUT));
+        waitForMonitor(TEST_SPLIT_OUTPUT, false);
+    }
+
+    getFromSocket("/reload");
+}
+
+static bool waitForMonitorBlock(const std::string& name, const std::string& needle) {
+    for (int i = 0; i < 50; ++i) {
+        if (monitorBlock(name, false).contains(needle))
+            return true;
+
+        std::this_thread::sleep_for(std::chrono::milliseconds(100));
+    }
+
+    return false;
+}
+
+static std::string activeWorkspaceOf(const std::string& name) {
+    const auto BLOCK = monitorBlock(name, false);
+    const auto BEGIN = BLOCK.find("active workspace: ");
+    if (BEGIN == std::string::npos)
+        return "";
+
+    return BLOCK.substr(BEGIN, BLOCK.find('\n', BEGIN) - BEGIN);
+}
+
+TEST_CASE(monitorSplitMaximize) {
+    removeSplitTestOutput();
+    CScopeGuard cleanup([] { removeSplitTestOutput(); });
+
+    const auto  MAIN = std::format("{}~1", TEST_SPLIT_OUTPUT);
+    const auto  SIDE = std::format("{}~2", TEST_SPLIT_OUTPUT);
+
+    OK(getFromSocket(std::format("/eval hl.monitor({{ output = '{}', mode = '2560x1440@60', position = 'auto-right', scale = '1', split = 'cols:3fr|1fr' }})",
+                                 TEST_SPLIT_OUTPUT)));
+    OK(getFromSocket(std::format("/output create headless {}", TEST_SPLIT_OUTPUT)));
+    ASSERT(waitForMonitor(MAIN, true, false), true);
+    ASSERT(waitForMonitor(SIDE, true, false), true);
+    ASSERT_CONTAINS(monitorBlock(MAIN, false), "1920x1440@");
+    ASSERT_CONTAINS(monitorBlock(SIDE, false), "640x1440@");
+
+    // one window on each head; the main one fullscreen
+    OK(getFromSocket(std::format("/dispatch hl.dsp.focus({{ monitor = '{}' }})", SIDE)));
+    OK(getFromSocket("/dispatch hl.dsp.focus({ workspace = '42' })"));
+    SPAWN_KITTY("split_side");
+    const auto SIDE_AT   = Tests::getAttribute(getFromSocket("/activewindow"), "at");
+    const auto SIDE_SIZE = Tests::getAttribute(getFromSocket("/activewindow"), "size");
+    const auto SIDE_WS   = activeWorkspaceOf(SIDE);
+    ASSERT_CONTAINS(SIDE_WS, "42");
+
+    OK(getFromSocket(std::format("/dispatch hl.dsp.focus({{ monitor = '{}' }})", MAIN)));
+    OK(getFromSocket("/dispatch hl.dsp.focus({ workspace = '41' })"));
+    SPAWN_KITTY("split_main");
+    OK(getFromSocket("/dispatch hl.dsp.window.fullscreen({ window = 'class:split_main' })"));
+    Tests::sync();
+    ASSERT(Tests::getAttribute(getFromSocket("/activewindow"), "size"), "1920,1440");
+
+    // maximize: the main head takes the whole panel, the side head keeps its workspace but is hidden
+    OK(getFromSocket(std::format("/dispatch hl.dsp.split_maximize({{ action = 'toggle', monitor = '{}' }})", MAIN)));
+    Tests::sync();
+    EXPECT_CONTAINS(monitorBlock(MAIN, false), "2560x1440@");
+    EXPECT_CONTAINS(monitorBlock(MAIN, false), "splitMaximized: yes");
+    EXPECT_CONTAINS(monitorBlock(SIDE, false), "splitHidden: yes");
+    EXPECT(activeWorkspaceOf(SIDE), SIDE_WS);
+    EXPECT(getFromSocket(std::format("/repl hl.get_monitor('{}').split_hidden", SIDE)), "true");
+    EXPECT(Tests::getAttribute(getFromSocket("/activewindow"), "size"), "2560,1440");
+
+    // the hidden head and its windows cannot take focus
+    EXPECT_CONTAINS(getFromSocket(std::format("/dispatch hl.dsp.focus({{ monitor = '{}' }})", SIDE)), "hidden");
+    getFromSocket("/dispatch hl.dsp.focus({ window = 'class:split_side' })");
+    EXPECT_CONTAINS(getFromSocket("/activewindow"), "class: split_main");
+
+    // the state survives a rebuild of the split heads (rule re-applied with another position)
+    const auto ORIGIN     = monitorBlock(MAIN, false).substr(monitorBlock(MAIN, false).find(" at ") + 4);
+    const auto ORIGIN_POS = ORIGIN.substr(0, ORIGIN.find('\n'));
+    OK(getFromSocket(std::format("/eval hl.monitor({{ output = '{}', mode = '2560x1440@60', position = '20000x200', scale = '1', split = 'cols:3fr|1fr' }})",
+                                 TEST_SPLIT_OUTPUT)));
+    EXPECT(waitForMonitorBlock(MAIN, "2560x1440@60.00000 at 20000x200"), true);
+    EXPECT_CONTAINS(monitorBlock(SIDE, false), "splitHidden: yes");
+    OK(getFromSocket(std::format("/eval hl.monitor({{ output = '{}', mode = '2560x1440@60', position = '{}', scale = '1', split = 'cols:3fr|1fr' }})",
+                                 TEST_SPLIT_OUTPUT, ORIGIN_POS)));
+    EXPECT(waitForMonitorBlock(MAIN, std::format("2560x1440@60.00000 at {}", ORIGIN_POS)), true);
+    EXPECT_CONTAINS(monitorBlock(SIDE, false), "splitHidden: yes");
+
+    // restore: split geometry, same workspaces, side window untouched
+    OK(getFromSocket(std::format("/dispatch hl.dsp.split_maximize({{ action = 'toggle', monitor = '{}' }})", MAIN)));
+    Tests::sync();
+    EXPECT_CONTAINS(monitorBlock(MAIN, false), "1920x1440@");
+    EXPECT_CONTAINS(monitorBlock(MAIN, false), "splitMaximized: no");
+    EXPECT_CONTAINS(monitorBlock(SIDE, false), "splitHidden: no");
+    EXPECT(activeWorkspaceOf(SIDE), SIDE_WS);
+    EXPECT(Tests::getAttribute(getFromSocket("/activewindow"), "size"), "1920,1440");
+
+    OK(getFromSocket("/dispatch hl.dsp.focus({ window = 'class:split_side' })"));
+    EXPECT_CONTAINS(getFromSocket("/activewindow"), "class: split_side");
+    EXPECT(Tests::getAttribute(getFromSocket("/activewindow"), "at"), SIDE_AT);
+    EXPECT(Tests::getAttribute(getFromSocket("/activewindow"), "size"), SIDE_SIZE);
+
+    // a monitor without a split: no-op that says so
+    EXPECT_CONTAINS(getFromSocket("/dispatch hl.dsp.split_maximize({ monitor = 'HEADLESS-2' })"), "not split");
+}

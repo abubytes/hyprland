@@ -1,6 +1,7 @@
 #include "MonitorQuery.hpp"
 #include "MonitorQueryCore.hpp"
 #include "MonitorStateTracker.hpp"
+#include "../helpers/MiscFunctions.hpp"
 
 #include <utility>
 #include <vector>
@@ -61,10 +62,22 @@ CMonitorQuery&& CMonitorQuery::includeDisabled(bool inc) && {
     return std::move(*this);
 }
 
+// Spatial lookups (point, direction, relative +N/-N) answer "what is on screen there". A split head
+// hidden behind its maximized sibling overlaps that sibling and is not on screen, so it is skipped;
+// explicit lookups by name/id/description still find it.
+static bool isSpatialConfigString(std::string_view str) {
+    return !str.empty() && (str[0] == '+' || str[0] == '-' || isDirection(str));
+}
+
 PHLMONITOR CMonitorQuery::run() && {
+    const bool SPATIAL = (m_vec && !m_id && !m_name && !m_desc && !m_str && !m_output) || m_dir || (m_configString && isSpatialConfigString(*m_configString));
+
     std::vector<SP<Monitor::IMonitorQueryable>> queryableMonitors;
     queryableMonitors.reserve(mons().size());
     for (const auto& m : mons()) {
+        if (SPATIAL && m->m_splitHidden)
+            continue;
+
         auto queryable = dynamicPointerCast<Monitor::IMonitorQueryable>(m);
         RASSERT(queryable, "CMonitor does not implement IMonitorQueryable");
         queryableMonitors.push_back(queryable);

@@ -163,6 +163,17 @@ static int monitorIndex(lua_State* L) {
         lua_pushboolean(L, mon->m_vrrActive);
     else if (key == "is_mirror")
         lua_pushboolean(L, mon->isMirror());
+    else if (key == "split_parent") {
+        // name of the physical output behind a split head, nil otherwise
+        const auto PARENT = mon->isVirtual() ? mon->physicalMonitor() : nullptr;
+        if (PARENT)
+            lua_pushstring(L, PARENT->m_name.c_str());
+        else
+            lua_pushnil(L);
+    } else if (key == "split_maximized")
+        lua_pushboolean(L, mon->m_splitMaximized);
+    else if (key == "split_hidden")
+        lua_pushboolean(L, mon->m_splitHidden);
     else if (key == "mirrors") {
         lua_newtable(L);
 

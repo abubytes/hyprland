@@ -220,6 +220,7 @@ namespace Pointer {
         bool                                  attemptHardwareCursor(SP<SMonitorPointerState> state);
         SP<Aquamarine::IBuffer>               renderHWCursorBuffer(SP<SMonitorPointerState> state, SP<Render::ITexture> texture);
         bool                                  setHWCursorBuffer(SP<SMonitorPointerState> state, SP<Aquamarine::IBuffer> buf);
+        void                                  forgetSplitHiddenCursor(SP<SMonitorPointerState> state);
 
         struct STransformerMutation {
             SP<CPointerTransformer> transformer;

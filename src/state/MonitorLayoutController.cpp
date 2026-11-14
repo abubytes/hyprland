@@ -41,6 +41,10 @@ void CMonitorLayoutController::checkOverlapsAndNotify() const {
     CRegion monitorRegion;
 
     for (const auto& m : State::monitorState()->monitors()) {
+        // split maximize: a hidden split head overlaps its maximized sibling by design
+        if (m->m_splitHidden)
+            continue;
+
         if (!monitorRegion.copy().intersect(m->logicalBox()).empty()) {
             LOG(Log::ERR, "Monitor {}: detected overlap with layout", m->m_name);
             Notification::overlay()->addNotification(I18n::i18nEngine()->localize(I18n::TXT_KEY_NOTIF_INVALID_MONITOR_LAYOUT, {{"name", m->m_name}}), CHyprColor{}, 15000,

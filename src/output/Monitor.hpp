@@ -151,6 +151,15 @@ namespace Monitor {
         size_t                     m_virtualIndex = 0;
         std::vector<PHLMONITORREF> m_virtualMonitors;
 
+        // Split maximize (runtime only, never persisted). On a physical monitor: the name of the
+        // logical split head that currently takes the whole panel, empty when the split is shown.
+        // On a split head: whether it is that maximized head, or a sibling hidden behind it.
+        // Hidden heads keep their workspaces, windows, layer surfaces and wl_output, but are
+        // not rendered, not hit by the pointer and never take focus.
+        std::string m_maximizedSplit;
+        bool        m_splitMaximized = false;
+        bool        m_splitHidden    = false;
+
         // ctm
         Mat3x3 m_ctm        = Mat3x3::identity();
         bool   m_ctmUpdated = false;
@@ -280,6 +289,8 @@ namespace Monitor {
         bool         isMirror();
         bool         isVirtual() const;
         PHLMONITOR   physicalMonitor() const;
+        // the logical monitor that is actually shown in place of this one (itself unless split-hidden)
+        PHLMONITOR   splitVisibleMonitor() const;
         float        getDefaultScale();
         void         changeWorkspace(const PHLWORKSPACE& pWorkspace, bool internal = false, bool noMouseMove = false, bool noFocus = false);
         void         setSpecialWorkspace(const PHLWORKSPACE& pWorkspace, bool noFocus = false);

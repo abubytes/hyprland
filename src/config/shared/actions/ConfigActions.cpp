@@ -1216,6 +1216,11 @@ ActionResult Actions::focusMonitor(PHLMONITOR mon) {
     if (!mon)
         return actionError("Bad monitor", eActionErrorLevel::WARNING, eActionErrorCode::NO_TARGET);
 
+    // split maximize: refuse rather than silently landing on the maximized sibling, so callers that
+    // chain "focus monitor, then act on the current monitor" do not act on the wrong head
+    if (mon->m_splitHidden)
+        return actionError(std::format("Monitor {} is hidden by a maximized split", mon->m_name), eActionErrorLevel::WARNING, eActionErrorCode::NO_TARGET);
+
     tryMoveFocusToMonitor(mon);
 
     return {};
@@ -1315,6 +1320,27 @@ ActionResult Actions::dpms(eTogglableAction action, std::optional<PHLMONITOR> mo
     }
 
     Pointer::mgr()->recheckEnteredOutputs();
+
+    return {};
+}
+
+ActionResult Actions::splitMaximize(eTogglableAction action, std::optional<PHLMONITOR> mon) {
+    if (action > TOGGLE_ACTION_DISABLE)
+        return actionError("Invalid split maximize action");
+
+    const auto PMONITOR = mon.value_or(Desktop::focusState()->monitor());
+    if (!PMONITOR)
+        return actionError("No monitor", eActionErrorLevel::WARNING, eActionErrorCode::NO_TARGET);
+
+    std::optional<bool> maximize;
+    if (action == TOGGLE_ACTION_ENABLE)
+        maximize = true;
+    else if (action == TOGGLE_ACTION_DISABLE)
+        maximize = false;
+
+    const auto RESULT = State::monitorState()->setSplitMaximized(PMONITOR, maximize);
+    if (!RESULT)
+        return actionError(RESULT.error(), eActionErrorLevel::INFO, eActionErrorCode::NO_TARGET);
 
     return {};
 }

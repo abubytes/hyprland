@@ -167,6 +167,13 @@ void CFocusState::rawWindowFocus(PHLWINDOW pWindow, eFocusReason reason, SP<CWLS
 
     const auto PMONITOR = pWindow->m_monitor.lock();
 
+    // split maximize: windows on a hidden split head stay where they are, untouched and unfocusable,
+    // until the split is restored. Switching the hidden head's workspace below would not show them.
+    if (PMONITOR && PMONITOR->m_splitHidden && !(pWindow->m_state & Desktop::View::WINDOW_STATE_PINNED)) {
+        LOG(Log::DEBUG, "Refusing keyboard focus to a window on split-hidden monitor {}", PMONITOR->m_name);
+        return;
+    }
+
     if (!pWindow->m_workspace || !pWindow->m_workspace->visible()) {
         const auto PWORKSPACE = pWindow->m_workspace;
         // This is to fix incorrect feedback on the focus history.
@@ -270,6 +277,10 @@ void CFocusState::rawSurfaceFocus(SP<CWLSurfaceResource> pSurface, PHLWINDOW pWi
 }
 
 void CFocusState::rawMonitorFocus(PHLMONITOR pMonitor) {
+    // split maximize: a hidden split head never holds focus; its maximized sibling stands in for it
+    if (pMonitor && pMonitor->m_splitHidden)
+        pMonitor = pMonitor->splitVisibleMonitor();
+
     if (m_focusMonitor == pMonitor)
         return;
 

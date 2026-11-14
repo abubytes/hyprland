@@ -1,5 +1,8 @@
 #pragma once
 
+#include <expected>
+#include <optional>
+#include <string>
 #include <vector>
 #include <unordered_map>
 #include <aquamarine/output/Output.hpp>
@@ -22,6 +25,11 @@ namespace State {
         // Split-monitor: logical monitors backed by a physical output.
         std::vector<PHLMONITOR>                getLogicalMonitorsFor(PHLMONITOR pMonitor);
         PHLMONITOR                             getPrimaryLogicalMonitor(PHLMONITOR pMonitor);
+
+        // Split maximize: let a split head take its whole physical output (std::nullopt = toggle), or
+        // restore the split. Per physical output, runtime only. Returns the new maximized state of the
+        // physical output, or an error if `logical` is not a split head.
+        std::expected<bool, std::string>       setSplitMaximized(PHLMONITOR logical, std::optional<bool> maximize);
 
         void                                   add(PHLMONITOR mon);
         void                                   add(SP<Aquamarine::IOutput> output);

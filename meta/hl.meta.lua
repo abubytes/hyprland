@@ -806,6 +806,9 @@ local __HL_LayerSurface = {}
 ---@field scale number
 ---@field serial string
 ---@field size integer|table
+---@field split_hidden boolean
+---@field split_maximized boolean
+---@field split_parent string|nil
 ---@field transform integer
 ---@field vrr_active boolean
 ---@field width integer
@@ -978,6 +981,7 @@ local __HL_API = {}
 ---@field reload_config fun(...): HL.Dispatcher
 ---@field send_key_state fun(...): HL.Dispatcher
 ---@field send_shortcut fun(...): HL.Dispatcher
+---@field split_maximize fun(...): HL.Dispatcher
 ---@field submap fun(...): HL.Dispatcher
 ---@field cursor HL.DspCursorNamespace
 ---@field group HL.DspGroupNamespace

@@ -64,6 +64,12 @@ std::optional<Workspace::WorkspaceIDContainer> Workspace::CHLWorkspace::numbered
 }
 
 bool Workspace::CHLWorkspace::visible() const {
+    // split maximize: a head hidden behind its maximized sibling keeps its active workspace, but
+    // nothing on it is on screen. Masking here (not clearing m_visible) keeps the workspace's own
+    // state intact, so restoring the split brings it back without touching the workspace.
+    if (m_visible && m_monitor && m_monitor->m_splitHidden)
+        return false;
+
     return m_visible;
 }
 

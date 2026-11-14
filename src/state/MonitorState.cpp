@@ -22,6 +22,7 @@
 #include "../managers/fullscreen/FullscreenController.hpp"
 #include "../protocols/XDGOutput.hpp"
 #include "WorkspaceState.hpp"
+#include "../ipc/s2/S2.hpp"
 
 #include <cmath>
 #include <format>
@@ -196,6 +197,10 @@ std::vector<PHLMONITOR> CMonitorStateTracker::getLogicalMonitorsFor(PHLMONITOR p
         if (!m || !m->m_enabled)
             continue;
 
+        // split maximize: a hidden head is not part of what the physical output shows
+        if (m->m_splitHidden)
+            continue;
+
         if (m->physicalMonitor() == PHYSICAL)
             result.emplace_back(m);
     }
@@ -228,6 +233,9 @@ void CMonitorStateTracker::rebuildVirtualMonitors() {
     std::unordered_map<std::string, PHLWORKSPACE> previousActiveWorkspaces;
     std::unordered_map<std::string, PHLMONITOR>   previousVirtualMonitors;
     std::string                                   previousFocusedMonitor;
+    std::vector<PHLMONITOR>                       geometryChanged;
+    std::vector<std::string>                      maximizeCleared;
+    std::vector<std::string>                      previouslyMaximized;
 
     if (const auto FOCUSED = Desktop::focusState()->monitor())
         previousFocusedMonitor = FOCUSED->m_name;
@@ -238,6 +246,10 @@ void CMonitorStateTracker::rebuildVirtualMonitors() {
 
         if (m && m->isVirtual())
             previousVirtualMonitors[m->m_name] = m;
+
+        // by name: on unplug the parent monitor object may already be gone. Heads are named "<parent>~<suffix>".
+        if (m && m->m_splitMaximized && m->m_name.contains('~'))
+            previouslyMaximized.emplace_back(m->m_name.substr(0, m->m_name.rfind('~')));
     }
 
     for (auto const& m : m_realMonitors) {
@@ -390,14 +402,26 @@ void CMonitorStateTracker::rebuildVirtualMonitors() {
     };
 
     for (auto const& realMonitor : m_realMonitors) {
-        if (!realMonitor || !realMonitor->m_output || !realMonitor->m_enabled || realMonitor->isMirror() || realMonitor->m_isUnsafeFallback)
+        if (!realMonitor || !realMonitor->m_output || !realMonitor->m_enabled || realMonitor->isMirror() || realMonitor->m_isUnsafeFallback) {
+            // split maximize does not outlive the output being disabled or mirrored
+            if (realMonitor && !realMonitor->m_maximizedSplit.empty()) {
+                realMonitor->m_maximizedSplit.clear();
+                maximizeCleared.emplace_back(realMonitor->m_name);
+            }
             continue;
+        }
 
         const auto HAS_CUSTOM_SPLIT = !realMonitor->m_activeMonitorRule.m_splitColumns.empty() || !realMonitor->m_activeMonitorRule.m_splitRows.empty() ||
             !realMonitor->m_activeMonitorRule.m_splitAreas.empty();
         const auto SPLIT_AREAS = resolveSplitsFor(realMonitor);
 
         if (SPLIT_AREAS.empty() || (!HAS_CUSTOM_SPLIT && SPLIT_AREAS.size() <= 1)) {
+            // split maximize: the split rule is gone, so there is nothing left to maximize
+            if (!realMonitor->m_maximizedSplit.empty()) {
+                realMonitor->m_maximizedSplit.clear();
+                maximizeCleared.emplace_back(realMonitor->m_name);
+            }
+
             m_monitors.emplace_back(realMonitor);
             if (!realMonitor->m_activeWorkspace)
                 realMonitor->m_activeWorkspace = createWorkspaceFor(realMonitor);
@@ -407,14 +431,36 @@ void CMonitorStateTracker::rebuildVirtualMonitors() {
 
         const auto BASE_ID = std::max<MONITORID>(0, realMonitor->m_id) * 64 + 10000;
 
+        auto       headName = [&realMonitor](const SResolvedSplit& area, size_t index) {
+            return area.suffix.empty() ? std::format("{}~{}", realMonitor->m_name, index + 1) : std::format("{}~{}", realMonitor->m_name, area.suffix);
+        };
+
+        // split maximize survives rebuilds (reload, hotplug, DPMS) by head name; it clears itself
+        // when the maximized head no longer exists under the current split rule.
+        if (!realMonitor->m_maximizedSplit.empty()) {
+            bool found = false;
+            for (size_t i = 0; i < SPLIT_AREAS.size() && !found; ++i) {
+                found = headName(SPLIT_AREAS[i], i) == realMonitor->m_maximizedSplit;
+            }
+
+            if (!found) {
+                realMonitor->m_maximizedSplit.clear();
+                maximizeCleared.emplace_back(realMonitor->m_name);
+            }
+        }
+
+        const auto& MAXIMIZED = realMonitor->m_maximizedSplit;
+
         for (size_t i = 0; i < SPLIT_AREAS.size(); ++i) {
             const auto& AREA  = SPLIT_AREAS[i];
             const int   INDEX = sc<int>(i);
-            const auto  NAME  = AREA.suffix.empty() ? std::format("{}~{}", realMonitor->m_name, INDEX + 1) : std::format("{}~{}", realMonitor->m_name, AREA.suffix);
+            const auto  NAME  = headName(AREA, i);
 
             PHLMONITOR  monitor;
+            bool        reused = false;
             if (const auto IT = previousVirtualMonitors.find(NAME); IT != previousVirtualMonitors.end() && IT->second && IT->second->physicalMonitor() == realMonitor) {
                 monitor = IT->second;
+                reused  = true;
 
                 for (auto& layer : monitor->m_layerSurfaceLayers)
                     std::erase_if(layer, [](const auto& ls) { return ls.expired(); });
@@ -444,11 +490,22 @@ void CMonitorStateTracker::rebuildVirtualMonitors() {
             monitor->m_sdrBrightness     = realMonitor->m_sdrBrightness;
             monitor->m_imageDescription  = realMonitor->m_imageDescription;
 
-            monitor->m_position        = realMonitor->m_position + AREA.offset;
-            monitor->m_size            = AREA.size;
+            const auto OLD_POSITION = monitor->m_position;
+            const auto OLD_SIZE     = monitor->m_size;
+
+            // split maximize: the maximized head takes the parent's full box; its siblings keep their
+            // own split geometry (and wl_output) but are hidden from rendering, input and focus.
+            monitor->m_splitMaximized = !MAXIMIZED.empty() && NAME == MAXIMIZED;
+            monitor->m_splitHidden    = !MAXIMIZED.empty() && NAME != MAXIMIZED;
+
+            monitor->m_position        = monitor->m_splitMaximized ? realMonitor->m_position : realMonitor->m_position + AREA.offset;
+            monitor->m_size            = monitor->m_splitMaximized ? realMonitor->m_size : AREA.size;
             monitor->m_pixelSize       = (monitor->m_size * monitor->m_scale).round();
             monitor->m_transformedSize = monitor->m_pixelSize;
             monitor->m_damage.setSize(monitor->m_transformedSize);
+
+            if (reused && (OLD_POSITION != monitor->m_position || OLD_SIZE != monitor->m_size))
+                geometryChanged.emplace_back(monitor);
 
             realMonitor->m_virtualMonitors.emplace_back(monitor);
             m_virtualMonitors.emplace_back(monitor);
@@ -483,7 +540,15 @@ void CMonitorStateTracker::rebuildVirtualMonitors() {
         realMonitor->m_activeWorkspace = realMonitor->m_virtualMonitors.front().lock()->m_activeWorkspace;
     }
 
-    const auto FALLBACK_MONITOR = m_monitors.empty() ? PHLMONITOR{} : m_monitors.front();
+    PHLMONITOR firstShown;
+    for (auto const& m : m_monitors) {
+        if (m && !m->m_splitHidden) {
+            firstShown = m;
+            break;
+        }
+    }
+
+    const auto FALLBACK_MONITOR = firstShown;
     for (auto const& workspace : State::workspaceState()->workspacesCopy()) {
         if (!workspace || workspace->type() == ::Workspace::eWorkspaceType::SPECIAL || !FALLBACK_MONITOR)
             continue;
@@ -508,8 +573,12 @@ void CMonitorStateTracker::rebuildVirtualMonitors() {
             Desktop::focusState()->rawMonitorFocus(FOCUSED);
     }
 
-    if ((!Desktop::focusState()->monitor() || std::ranges::find(m_monitors, Desktop::focusState()->monitor()) == m_monitors.end()) && !m_monitors.empty())
-        Desktop::focusState()->rawMonitorFocus(m_monitors.front());
+    if ((!Desktop::focusState()->monitor() || std::ranges::find(m_monitors, Desktop::focusState()->monitor()) == m_monitors.end()) && firstShown)
+        Desktop::focusState()->rawMonitorFocus(firstShown);
+
+    // split maximize: a head that just became hidden must not keep focus
+    if (const auto FOCUSED = Desktop::focusState()->monitor(); FOCUSED && FOCUSED->m_splitHidden)
+        Desktop::focusState()->rawMonitorFocus(FOCUSED->splitVisibleMonitor());
 
     for (auto const& m : m_monitors) {
         g_pHyprRenderer->arrangeLayersForMonitor(m->m_id);
@@ -523,5 +592,72 @@ void CMonitorStateTracker::rebuildVirtualMonitors() {
     if (PROTO::xdgOutput)
         PROTO::xdgOutput->updateAllOutputs();
 
+    // reused heads whose box changed (split maximize/restore, split rule edits) re-announce their
+    // mode/geometry to wl_output clients, session lock surfaces and screenshare sessions
+    for (auto const& m : geometryChanged) {
+        m->m_events.modeChanged.emit();
+    }
+
+    // the physical output itself went away (unplug): its maximize state went with it. Explicit
+    // toggles post their own event, so only outputs that no longer exist are reported here.
+    for (auto const& name : previouslyMaximized) {
+        const bool GONE = std::ranges::none_of(m_realMonitors, [&name](const auto& m) { return m && m->m_name == name; });
+        if (GONE && !std::ranges::contains(maximizeCleared, name))
+            maximizeCleared.emplace_back(name);
+    }
+
+    for (auto const& name : maximizeCleared) {
+        LOG(Log::DEBUG, "[CMonitorStateTracker] split maximize cleared on {}: split head or output no longer exists", name);
+        IPC::Socket2::sock()->postEvent({.event = "splitmaximize", .data = std::format("{},", name)});
+    }
+
     m_rebuilding = false;
+}
+
+std::expected<bool, std::string> CMonitorStateTracker::setSplitMaximized(PHLMONITOR logical, std::optional<bool> maximize) {
+    if (!logical)
+        return std::unexpected("no monitor");
+
+    if (!logical->isVirtual())
+        return std::unexpected(std::format("monitor {} is not split, nothing to maximize", logical->m_name));
+
+    const auto PHYSICAL = logical->physicalMonitor();
+    if (!PHYSICAL)
+        return std::unexpected(std::format("monitor {} has no physical output", logical->m_name));
+
+    // toggle restores whenever any head of this output is maximized, so one bind always gets the split back
+    const bool WANT   = maximize.value_or(PHYSICAL->m_maximizedSplit.empty());
+    const auto TARGET = WANT ? logical->m_name : std::string{};
+
+    if (PHYSICAL->m_maximizedSplit == TARGET)
+        return WANT;
+
+    const auto PREVIOUSLY_FOCUSED = Desktop::focusState()->window();
+
+    PHYSICAL->m_maximizedSplit = TARGET;
+
+    LOG(Log::DEBUG, "[CMonitorStateTracker] split maximize on {}: {}", PHYSICAL->m_name, WANT ? TARGET : std::string{"restored"});
+
+    // rebuildVirtualMonitors() applies the geometry; layoutChanged also refreshes every other
+    // split-aware listener (spaces, pointer bounds, xdg-output, input capture, Lua hooks)
+    Event::bus()->m_events.monitor.layoutChanged.emit();
+
+    g_pHyprRenderer->damageMonitor(PHYSICAL);
+    PHYSICAL->m_forceFullFrames = std::max(PHYSICAL->m_forceFullFrames, 2);
+
+    // keyboard focus must not stay on a window that just got hidden
+    if (WANT && PREVIOUSLY_FOCUSED && PREVIOUSLY_FOCUSED->m_monitor && PREVIOUSLY_FOCUSED->m_monitor->m_splitHidden) {
+        const auto SHOWN = PREVIOUSLY_FOCUSED->m_monitor->splitVisibleMonitor();
+        const auto NEXT  = SHOWN && SHOWN->m_activeWorkspace ? SHOWN->m_activeWorkspace->getLastFocusedWindow() : nullptr;
+        if (NEXT)
+            Desktop::focusState()->fullWindowFocus(NEXT, Desktop::FOCUS_REASON_OTHER);
+        else {
+            Desktop::focusState()->rawWindowFocus(nullptr, Desktop::FOCUS_REASON_OTHER);
+            g_pInputManager->refocus();
+        }
+    }
+
+    IPC::Socket2::sock()->postEvent({.event = "splitmaximize", .data = std::format("{},{}", PHYSICAL->m_name, TARGET)});
+
+    return WANT;
 }

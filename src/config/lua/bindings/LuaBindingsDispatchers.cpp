@@ -244,6 +244,21 @@ static int dsp_dpms(lua_State* L) {
     return Internal::checkResult(L, CA::dpms(action, mon));
 }
 
+static int dsp_splitMaximize(lua_State* L) {
+    auto                      action = sc<CA::eTogglableAction>((int)lua_tonumber(L, lua_upvalueindex(1)));
+    std::optional<PHLMONITOR> mon    = std::nullopt;
+
+    if (!lua_isnil(L, lua_upvalueindex(2))) {
+        // by name/id/selector: an explicit name also reaches a currently hidden split head
+        auto m = State::monitorState()->query().relativeTo(Desktop::focusState()->monitor()).configString(lua_tostring(L, lua_upvalueindex(2))).run();
+        if (!m)
+            return Internal::dispatcherError(L, "hl.dsp.split_maximize: monitor not found", WARN, C_NOTFOUND);
+        mon = m;
+    }
+
+    return Internal::checkResult(L, CA::splitMaximize(action, mon));
+}
+
 static int dsp_event(lua_State* L) {
     return Internal::checkResult(L, CA::event(lua_tostring(L, lua_upvalueindex(1))));
 }
@@ -346,6 +361,24 @@ static int hlDpms(lua_State* L) {
     else
         lua_pushnil(L);
     lua_pushcclosure(L, dsp_dpms, 2);
+    return 1;
+}
+
+// hl.dsp.split_maximize({ action = "toggle" | "enable" | "disable", monitor = "HDMI-A-1~1" })
+// A split head takes its whole physical output; toggling again restores the split.
+static int hlSplitMaximize(lua_State* L) {
+    CA::eTogglableAction       action = Internal::tableToggleAction(L, 1);
+    std::optional<std::string> monStr;
+
+    if (lua_istable(L, 1))
+        monStr = Internal::tableOptMonitorSelector(L, 1, "monitor", "hl.dsp.split_maximize");
+
+    lua_pushnumber(L, (int)action);
+    if (monStr)
+        lua_pushstring(L, monStr->c_str());
+    else
+        lua_pushnil(L);
+    lua_pushcclosure(L, dsp_splitMaximize, 2);
     return 1;
 }
 
@@ -1399,6 +1432,7 @@ void Internal::registerDispatcherBindings(lua_State* L) {
         Internal::setDispatcherFn(L, "send_key_state", hlSendKeyState, 1);
         Internal::setDispatcherFn(L, "layout", hlLayout, 1);
         Internal::setDispatcherFn(L, "dpms", hlDpms, 1);
+        Internal::setDispatcherFn(L, "split_maximize", hlSplitMaximize, 1);
         Internal::setDispatcherFn(L, "event", hlEvent, 1);
         Internal::setDispatcherFn(L, "global", hlGlobal, 1);
         Internal::setDispatcherFn(L, "force_renderer_reload", hlForceRendererReload, 0);

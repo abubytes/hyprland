@@ -1088,6 +1088,11 @@ void CMonitor::scheduleFrame(Aquamarine::IOutput::scheduleFrameReason reason) {
 }
 
 void CMonitor::addDamage(const pixman_region32_t* rg) {
+    // a split head hidden behind a maximized sibling is not on screen: its damage would only
+    // repaint the maximized head (e.g. a fullscreen game) for nothing
+    if (m_splitHidden)
+        return;
+
     if (m_isVirtual) {
         const auto PARENT = physicalMonitor();
         if (!PARENT || PARENT.get() == this)
@@ -1111,6 +1116,9 @@ void CMonitor::addDamage(const CRegion& rg) {
 }
 
 void CMonitor::addDamage(const CBox& box) {
+    if (m_splitHidden)
+        return;
+
     if (m_isVirtual) {
         const auto PARENT = physicalMonitor();
         if (!PARENT || PARENT.get() == this)
@@ -1161,6 +1169,23 @@ bool CMonitor::isVirtual() const {
 PHLMONITOR CMonitor::physicalMonitor() const {
     if (m_isVirtual)
         return m_parentMonitor.lock();
+
+    return m_self.lock();
+}
+
+PHLMONITOR CMonitor::splitVisibleMonitor() const {
+    if (!m_splitHidden)
+        return m_self.lock();
+
+    const auto PARENT = m_parentMonitor.lock();
+    if (!PARENT)
+        return m_self.lock();
+
+    for (auto const& ref : PARENT->m_virtualMonitors) {
+        const auto SIBLING = ref.lock();
+        if (SIBLING && SIBLING->m_splitMaximized)
+            return SIBLING;
+    }
 
     return m_self.lock();
 }

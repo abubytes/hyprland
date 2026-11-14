@@ -314,7 +314,8 @@ void CPointerManager::recheckEnteredOutputs() {
         if (monitor->isMirror() || !monitor->m_enabled)
             continue;
 
-        const bool overlaps = hasCursor() && s->box.overlaps(CBox{{}, monitor->m_size});
+        // split maximize: a hidden split head is never under the cursor (it overlaps its maximized sibling)
+        const bool overlaps = hasCursor() && !monitor->m_splitHidden && s->box.overlaps(CBox{{}, monitor->m_size});
 
         if (!s->entered && overlaps) {
             s->entered = true;
@@ -329,8 +330,10 @@ void CPointerManager::recheckEnteredOutputs() {
 
             // if we are using hw cursors, prevent
             // the cursor from being stuck at the last point.
-            if (!s->hardwareFailed &&
-                (s->monitor->m_output->getBackend()->capabilities() & Aquamarine::IBackendImplementation::eBackendCapabilities::AQ_BACKEND_CAPABILITY_POINTER))
+            if (monitor->m_splitHidden)
+                forgetSplitHiddenCursor(s);
+            else if (!s->hardwareFailed &&
+                     (s->monitor->m_output->getBackend()->capabilities() & Aquamarine::IBackendImplementation::eBackendCapabilities::AQ_BACKEND_CAPABILITY_POINTER))
                 setHWCursorBuffer(s, nullptr);
 
             if (!m_currentCursorImage.surface)
@@ -410,6 +413,11 @@ void CPointerManager::updateCursorBackend() {
             continue;
         }
 
+        if (m->m_splitHidden) {
+            forgetSplitHiddenCursor(state);
+            continue;
+        }
+
         const auto CROSSES = hasCursor() && !state->box.intersection(CBox{{}, m->m_size}).empty();
 
         // previous display manager might have left a cursor on the plane.
@@ -452,6 +460,11 @@ void CPointerManager::onCursorMoved() {
         auto state = stateFor(m);
 
         state->box = getCursorBoxLogicalForMonitor(state->monitor.lock());
+
+        if (m->m_splitHidden) {
+            forgetSplitHiddenCursor(state);
+            continue;
+        }
 
         const auto CROSSES = !state->box.intersection(CBox{{}, m->m_size}).empty();
 
@@ -517,6 +530,13 @@ bool CPointerManager::attemptHardwareCursor(SP<CPointerManager::SMonitorPointerS
         state->hwApplied = true;
 
     return success;
+}
+
+// Split maximize: a hidden split head shares its aquamarine output (and cursor plane) with the
+// maximized head. Drop only its own bookkeeping; clearing the plane would erase the visible cursor.
+void CPointerManager::forgetSplitHiddenCursor(SP<SMonitorPointerState> state) {
+    state->cursorFrontBuffer = nullptr;
+    state->hwApplied         = false;
 }
 
 bool CPointerManager::setHWCursorBuffer(SP<SMonitorPointerState> state, SP<Aquamarine::IBuffer> buf) {
@@ -1034,7 +1054,7 @@ void CPointerManager::warpAbsolute(Vector2D abs, SP<IHID> dev, WP<Aquamarine::IO
 void CPointerManager::onMonitorLayoutChange() {
     m_currentMonitorLayout.monitorBoxes.clear();
     for (auto const& m : State::monitorState()->monitors()) {
-        if (m->isMirror() || !m->m_enabled || !m->m_output)
+        if (m->isMirror() || !m->m_enabled || !m->m_output || m->m_splitHidden)
             continue;
 
         m_currentMonitorLayout.monitorBoxes.emplace_back(m->m_position, m->m_size);
