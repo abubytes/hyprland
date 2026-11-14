@@ -504,6 +504,13 @@ void CMonitorStateTracker::rebuildVirtualMonitors() {
             monitor->m_transformedSize = monitor->m_pixelSize;
             monitor->m_damage.setSize(monitor->m_transformedSize);
 
+            // XWayland lays outputs out in its own space (see MonitorPositionController); a head sits
+            // at its parent's XWayland origin plus its offset, so X11 clients see the real head box.
+            static auto PXWLFORCESCALEZERO = CConfigValue<Config::INTEGER>("xwayland:force_zero_scaling");
+            const auto  XWL_OFFSET         = (monitor->m_position - realMonitor->m_position) * (*PXWLFORCESCALEZERO ? monitor->m_scale : 1.0);
+            monitor->setXWaylandPosition((realMonitor->m_xwaylandPosition + XWL_OFFSET).round());
+            monitor->setXWaylandScale(realMonitor->m_xwaylandScale);
+
             if (reused && (OLD_POSITION != monitor->m_position || OLD_SIZE != monitor->m_size))
                 geometryChanged.emplace_back(monitor);
 
