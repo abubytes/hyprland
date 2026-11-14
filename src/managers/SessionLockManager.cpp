@@ -82,6 +82,7 @@ void CSessionLockManager::onNewSessionLock(SP<CSessionLock> pLock) {
 
         m_sessionLock.reset();
         g_pInputManager->refocus();
+        State::monitorState()->onSessionUnlocked();
 
         for (auto const& m : State::monitorState()->monitors())
             g_pHyprRenderer->damageMonitor(m);
@@ -90,6 +91,7 @@ void CSessionLockManager::onNewSessionLock(SP<CSessionLock> pLock) {
     m_sessionLock->listeners.destroy = pLock->m_events.destroyed.listen([this] {
         m_sessionLock.reset();
         Desktop::focusState()->rawSurfaceFocus(nullptr);
+        State::monitorState()->onSessionUnlocked();
 
         for (auto const& m : State::monitorState()->monitors())
             g_pHyprRenderer->damageMonitor(m);
@@ -235,6 +237,7 @@ void CSessionLockManager::forceUnlock() {
         g_pHyprRenderer->damageMonitor(m);
 
     g_pInputManager->refocus();
+    State::monitorState()->onSessionUnlocked();
 }
 
 void CSessionLockManager::forceLock() {

@@ -2,6 +2,7 @@
 #include "../../shared.hpp"
 #include "../shared.hpp"
 #include "tests.hpp"
+#include "../clients/build.hpp"
 
 #include <chrono>
 #include <format>
@@ -11,14 +12,20 @@
 
 #include <hyprutils/utils/ScopeGuard.hpp>
 #include <hyprutils/memory/Casts.hpp>
+#include <hyprutils/memory/UniquePtr.hpp>
 
+#include <csignal>
 #include <cstring>
+#include <filesystem>
+#include <fstream>
+#include <hyprutils/os/Process.hpp>
 #include <sys/socket.h>
 #include <sys/un.h>
 #include <unistd.h>
 
 using namespace Hyprutils::Utils;
 using namespace Hyprutils::Memory;
+using namespace Hyprutils::OS;
 
 static constexpr const char* TEST_MIRROR_SOURCE = "HYPRTEST-MIRROR-SOURCE";
 static constexpr const char* TEST_MIRROR_TARGET = "HYPRTEST-MIRROR-TARGET";
@@ -300,6 +307,33 @@ static bool waitForActiveNot(const std::string& cls) {
     return false;
 }
 
+// "x y" of a logical monitor, from its hyprctl block ("1920x1440@60.00000 at 1920x0")
+static std::pair<int, int> monitorPosition(const std::string& name) {
+    const auto BLOCK = monitorBlock(name, false);
+    const auto AT    = BLOCK.find(" at ");
+    if (AT == std::string::npos)
+        return {};
+
+    const auto POS = BLOCK.substr(AT + 4, BLOCK.find('\n', AT) - AT - 4);
+    const auto X   = POS.find('x');
+    return {std::stoi(POS.substr(0, X)), std::stoi(POS.substr(X + 1))};
+}
+
+static bool pluginOk(const std::string& expr) {
+    return getFromSocket(std::format("/eval {}", expr)) == "ok";
+}
+
+static bool waitForPlugin(const std::string& expr, bool want = true) {
+    for (int i = 0; i < 30; ++i) {
+        if (pluginOk(expr) == want)
+            return true;
+
+        std::this_thread::sleep_for(std::chrono::milliseconds(100));
+    }
+
+    return false;
+}
+
 static std::string splitMaximize(const std::string& action, const std::string& monitor) {
     const auto RESULT = getFromSocket(std::format("/dispatch hl.dsp.split_maximize({{ action = '{}', monitor = '{}' }})", action, monitor));
     Tests::sync();
@@ -324,6 +358,10 @@ TEST_CASE(monitorSplitMaximize) {
     ASSERT(createSplitTestOutput(), true);
     ASSERT_CONTAINS(monitorBlock(MAIN, false), "1920x1440@");
     ASSERT_CONTAINS(monitorBlock(SIDE, false), "640x1440@");
+
+    // XWayland sees each head at its own offset inside the physical output
+    EXPECT(pluginOk(std::format("hl.plugin.test.check_xwayland_offset('{}', 0, 0)", MAIN)), true);
+    EXPECT(pluginOk(std::format("hl.plugin.test.check_xwayland_offset('{}', 1920, 0)", SIDE)), true);
 
     CSocket2Collector events("splitmaximize");
     ASSERT(events.good(), true);
@@ -442,6 +480,35 @@ TEST_CASE(monitorSplitMaximizeHiddenFocus) {
     OK(splitMaximize("disable", MAIN));
     EXPECT(clientPlacement("split_pin"), PIN_BEFORE);
 
+    // pointer focus follows what is under the unmoved cursor: off the hidden head on maximize (also
+    // after a click), and back onto it on restore without any motion
+    const auto SIDE_POS = monitorPosition(SIDE);
+    OK(getFromSocket(std::format("/dispatch hl.dsp.cursor.move({{ x = {}, y = {} }})", SIDE_POS.first + 320, SIDE_POS.second + 720)));
+    EXPECT(waitForPlugin("hl.plugin.test.check_pointer_focus_window('split_pin')"), true);
+    const auto CURSOR_ON_PIN = getFromSocket("/cursorpos");
+    OK(splitMaximize("enable", MAIN));
+    EXPECT(pluginOk("hl.plugin.test.check_pointer_focus_window('split_pin')"), false);
+    EXPECT(pluginOk("hl.plugin.test.check_pointer_focus_window('split_main')") || pluginOk("hl.plugin.test.check_pointer_focus_window('split_main2')"), true);
+    OK(getFromSocket("/eval hl.plugin.test.click(272, 1)"));
+    OK(getFromSocket("/eval hl.plugin.test.click(272, 0)"));
+    EXPECT(pluginOk("hl.plugin.test.check_pointer_focus_window('split_pin')"), false);
+    EXPECT(getFromSocket("/cursorpos"), CURSOR_ON_PIN);
+    OK(splitMaximize("disable", MAIN));
+    EXPECT(pluginOk("hl.plugin.test.check_pointer_focus_window('split_pin')"), true);
+    EXPECT(getFromSocket("/cursorpos"), CURSOR_ON_PIN);
+
+    // same for a layer on the hidden head
+    auto ptrLayer = Tests::spawnLayerKitty("split_ptrlayer", {"--output-name", SIDE, "--layer", "overlay", "--focus-policy", "not-allowed", "--edge", "top"});
+    ASSERT(!!ptrLayer, true);
+    OK(getFromSocket(std::format("/dispatch hl.dsp.cursor.move({{ x = {}, y = {} }})", SIDE_POS.first + 320, SIDE_POS.second + 5)));
+    EXPECT(waitForPlugin("hl.plugin.test.check_pointer_focus_layer('split_ptrlayer')"), true);
+    OK(splitMaximize("enable", MAIN));
+    EXPECT(pluginOk("hl.plugin.test.check_pointer_focus_layer('split_ptrlayer')"), false);
+    OK(splitMaximize("disable", MAIN));
+    EXPECT(pluginOk("hl.plugin.test.check_pointer_focus_layer('split_ptrlayer')"), true);
+    Tests::killAllLayers();
+    Tests::sync();
+
     // a keyboard-exclusive layer on the hidden head loses focus on maximize, cannot block window
     // focus while hidden, and gets it back on restore
     auto layer = Tests::spawnLayerKitty("split_overlay", {"--output-name", SIDE, "--layer", "overlay", "--focus-policy", "exclusive", "--edge", "top"});
@@ -455,6 +522,21 @@ TEST_CASE(monitorSplitMaximizeHiddenFocus) {
     OK(splitMaximize("disable", MAIN));
     getFromSocket("/dispatch hl.dsp.focus({ window = 'class:split_main' })");
     EXPECT_NOT_CONTAINS(getFromSocket("/activewindow"), "class: split_main\n"); // exclusive overlay is back in charge
+    EXPECT(pluginOk("hl.plugin.test.check_keyboard_focus_layer('split_overlay')"), true);
+    Tests::killAllLayers();
+    Tests::sync();
+
+    // a keyboard-exclusive layer started on the hidden head while maximized does not get focus
+    // until the split is restored
+    OK(getFromSocket("/dispatch hl.dsp.focus({ window = 'class:split_main' })"));
+    OK(splitMaximize("enable", MAIN));
+    auto lateLayer = Tests::spawnLayerKitty("split_overlay2", {"--output-name", SIDE, "--layer", "overlay", "--focus-policy", "exclusive", "--edge", "top"});
+    ASSERT(!!lateLayer, true);
+    Tests::sync();
+    EXPECT(pluginOk("hl.plugin.test.check_keyboard_focus_layer('split_overlay2')"), false);
+    EXPECT(pluginOk("hl.plugin.test.check_keyboard_focus_window('split_main')"), true);
+    OK(splitMaximize("disable", MAIN));
+    EXPECT(waitForPlugin("hl.plugin.test.check_keyboard_focus_layer('split_overlay2')"), true);
     Tests::killAllLayers();
     Tests::sync();
 
@@ -467,6 +549,16 @@ TEST_CASE(monitorSplitMaximizeHiddenFocus) {
     EXPECT_CONTAINS(clientBlock("split_main2"), "workspace: 42 (42)");
     EXPECT(getFromSocket("/cursorpos"), CURSOR);
     EXPECT(waitForActiveNot("split_main2"), true);
+
+    const auto WINDOWS = Tests::windowCount();
+    OK(getFromSocket("/dispatch hl.dsp.exec_cmd('kitty --class split_exec', { workspace = '42' })"));
+    Tests::waitUntilWindowsN(WINDOWS + 1);
+    EXPECT_CONTAINS(clientBlock("split_exec"), "workspace: 42 (42)");
+    EXPECT(getFromSocket("/cursorpos"), CURSOR);
+    EXPECT(waitForActiveNot("split_exec"), true);
+    OK(getFromSocket("/dispatch hl.dsp.focus({ workspace = '42' })"));
+    EXPECT(getFromSocket("/cursorpos"), CURSOR);
+    EXPECT_CONTAINS(getFromSocket("/activewindow"), "class: split_main\n");
 
     // moving the focused window, or its whole workspace, onto the hidden head moves focus off it
     OK(getFromSocket("/dispatch hl.dsp.focus({ window = 'class:split_main' })"));
@@ -564,4 +656,110 @@ TEST_CASE(monitorSplitMaximizeReentrant) {
     EXPECT(events.take(), (std::vector<std::string>{ON}));
     OK(splitMaximize("toggle", SPLIT_MAIN));
     EXPECT(events.take(), (std::vector<std::string>{OFF}));
+}
+
+static std::vector<std::string> readLines(const std::string& path) {
+    std::vector<std::string> lines;
+    std::ifstream            file(path);
+    for (std::string line; std::getline(file, line);) {
+        lines.emplace_back(line);
+    }
+    return lines;
+}
+
+static std::optional<std::string> waitForLine(const std::string& path, const std::string& prefix, size_t from = 0) {
+    for (int i = 0; i < 80; ++i) {
+        const auto LINES = readLines(path);
+        for (size_t l = from; l < LINES.size(); ++l) {
+            if (LINES[l].starts_with(prefix))
+                return LINES[l];
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    }
+    return std::nullopt;
+}
+
+static bool linesSinceContain(const std::string& path, size_t from, const std::string& prefix) {
+    const auto LINES = readLines(path);
+    for (size_t l = from; l < LINES.size(); ++l) {
+        if (LINES[l].starts_with(prefix))
+            return true;
+    }
+    return false;
+}
+
+TEST_CASE(monitorSplitMaximizeSessionLock) {
+    static const std::string LOG    = "/tmp/hyprtester-split-session-lock.log";
+    static const std::string UNLOCK = "/tmp/hyprtester-split-session-unlock";
+    std::filesystem::remove(LOG);
+    std::filesystem::remove(UNLOCK);
+
+    removeSplitTestOutput();
+    CUniquePointer<CProcess> lock;
+    CScopeGuard              cleanup([&lock] {
+        std::ofstream{UNLOCK};
+        if (lock)
+            kill(lock->pid(), SIGKILL);
+        removeSplitTestOutput();
+    });
+    ASSERT(createSplitTestOutput(), true);
+
+    auto startLock = [&lock]() -> bool {
+        std::filesystem::remove(UNLOCK);
+        lock = makeUnique<CProcess>(std::format("{}/session-lock", binaryDir), std::vector<std::string>{LOG, UNLOCK});
+        lock->addEnv("WAYLAND_DISPLAY", WLDISPLAY);
+        return lock->runAsync();
+    };
+    auto unlockAndWait = [&lock]() -> bool {
+        std::ofstream{UNLOCK};
+        for (int i = 0; i < 60 && Tests::processAlive(lock->pid()); ++i) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(50));
+        }
+        return !Tests::processAlive(lock->pid());
+    };
+    auto lockedWithin = [](size_t from, int ms) -> bool {
+        const auto LINE = waitForLine(LOG, "locked ", from);
+        return LINE && std::stoi(LINE->substr(7)) < ms;
+    };
+
+    OK(getFromSocket(std::format("/dispatch hl.dsp.focus({{ monitor = '{}' }})", SPLIT_SIDE)));
+    OK(getFromSocket("/dispatch hl.dsp.focus({ workspace = '42' })"));
+    SPAWN_KITTY("split_side");
+    OK(getFromSocket(std::format("/dispatch hl.dsp.focus({{ monitor = '{}' }})", SPLIT_MAIN)));
+    OK(getFromSocket("/dispatch hl.dsp.focus({ workspace = '41' })"));
+    SPAWN_KITTY("split_main");
+    OK(getFromSocket("/dispatch hl.dsp.focus({ window = 'class:split_side' })"));
+
+    // locked while split, then maximize and restore while locked: the lock surface keeps keyboard focus
+    ASSERT(startLock(), true);
+    EXPECT(lockedWithin(0, 2000), true);
+    ASSERT(waitForLine(LOG, "enter").has_value(), true);
+    auto mark = readLines(LOG).size();
+    OK(splitMaximize("enable", SPLIT_MAIN));
+    std::this_thread::sleep_for(std::chrono::milliseconds(300));
+    OK(splitMaximize("disable", SPLIT_MAIN));
+    std::this_thread::sleep_for(std::chrono::milliseconds(300));
+    EXPECT(linesSinceContain(LOG, mark, "leave"), false);
+    EXPECT(pluginOk("hl.plugin.test.check_keyboard_focus_none()"), false);
+
+    // maximize while locked, unlock while maximized: focus lands on something visible
+    OK(splitMaximize("enable", SPLIT_MAIN));
+    std::this_thread::sleep_for(std::chrono::milliseconds(300));
+    EXPECT(linesSinceContain(LOG, mark, "leave"), false);
+    ASSERT(unlockAndWait(), true);
+    std::this_thread::sleep_for(std::chrono::milliseconds(300));
+    EXPECT(pluginOk("hl.plugin.test.check_keyboard_focus_window('split_side')"), false);
+    EXPECT_NOT_CONTAINS(getFromSocket("/activewindow"), "class: split_side\n");
+
+    // locking while maximized is confirmed without the 5 s fallback, and restoring while locked
+    // keeps the lock surface focused
+    mark = readLines(LOG).size();
+    ASSERT(startLock(), true);
+    EXPECT(lockedWithin(mark, 2000), true);
+    ASSERT(waitForLine(LOG, "enter", mark).has_value(), true);
+    mark = readLines(LOG).size();
+    OK(splitMaximize("disable", SPLIT_MAIN));
+    std::this_thread::sleep_for(std::chrono::milliseconds(300));
+    EXPECT(linesSinceContain(LOG, mark, "leave"), false);
+    ASSERT(unlockAndWait(), true);
 }

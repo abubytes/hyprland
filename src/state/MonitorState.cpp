@@ -24,6 +24,7 @@
 #include "WorkspaceState.hpp"
 #include "../ipc/s2/S2.hpp"
 #include "../managers/SeatManager.hpp"
+#include "../managers/SessionLockManager.hpp"
 #include "../managers/eventLoop/EventLoopManager.hpp"
 #include "../desktop/view/LayerSurface.hpp"
 #include "../desktop/view/Popup.hpp"
@@ -128,8 +129,28 @@ void CMonitorStateTracker::scheduleSplitHiddenFocusCheck() {
     });
 }
 
+void CMonitorStateTracker::onSessionUnlocked() {
+    if (!g_pEventLoopManager)
+        return;
+
+    // the unlock event fires while the lock still exists; act once it is gone
+    g_pEventLoopManager->doLater([this] {
+        if (g_pSessionLockManager->isSessionLocked())
+            return;
+
+        if (m_resumeAfterUnlock) {
+            m_resumeAfterUnlock = false;
+            resumeExclusiveLayerFocus();
+        }
+
+        enforceSplitHiddenFocus();
+    });
+}
+
 void CMonitorStateTracker::enforceSplitHiddenFocus() {
-    if (g_pCompositor->m_isShuttingDown || m_rebuilding || !anySplitHidden())
+    // a session lock owns keyboard focus: never take it from the lock surface (onSessionUnlocked
+    // runs this again once the lock is gone)
+    if (g_pCompositor->m_isShuttingDown || m_rebuilding || !anySplitHidden() || g_pSessionLockManager->isSessionLocked())
         return;
 
     const auto WINDOW         = Desktop::focusState()->window();
@@ -162,6 +183,11 @@ void CMonitorStateTracker::enforceSplitHiddenFocus() {
 }
 
 void CMonitorStateTracker::resumeExclusiveLayerFocus() {
+    if (g_pSessionLockManager->isSessionLocked()) {
+        m_resumeAfterUnlock = true;
+        return;
+    }
+
     for (auto const& ref : g_pInputManager->m_exclusiveKeyboardLSes | std::views::reverse) {
         const auto LAYER = ref.lock();
         if (!LAYER || !LAYER->mapped() || splitHidden(LAYER) || !LAYER->wlSurface() || !LAYER->wlSurface()->resource())
@@ -360,13 +386,14 @@ void CMonitorStateTracker::rebuildVirtualMonitors() {
         return;
     }
 
-    bool unhid  = false;
-    bool reran  = false;
-    int  passes = 0;
+    bool unhid        = false;
+    bool transitioned = false;
+    bool reran        = false;
+    int  passes       = 0;
     do {
         m_rebuildPending = false;
         m_rebuilding     = true;
-        rebuildVirtualMonitorsOnce(unhid);
+        rebuildVirtualMonitorsOnce(unhid, transitioned);
         m_rebuilding = false;
         reran        = reran || passes > 0;
     } while (m_rebuildPending && ++passes < 8 && !g_pCompositor->m_isShuttingDown);
@@ -379,9 +406,14 @@ void CMonitorStateTracker::rebuildVirtualMonitors() {
         resumeExclusiveLayerFocus();
 
     enforceSplitHiddenFocus();
+
+    // pointer focus follows what is now under the (unmoved) cursor: never a surface that just got
+    // hidden, and the right one immediately after a restore, without waiting for mouse motion
+    if (transitioned)
+        g_pInputManager->refocusPointer();
 }
 
-void CMonitorStateTracker::rebuildVirtualMonitorsOnce(bool& unhid) {
+void CMonitorStateTracker::rebuildVirtualMonitorsOnce(bool& unhid, bool& transitioned) {
     std::unordered_map<std::string, PHLWORKSPACE> previousActiveWorkspaces;
     std::unordered_map<std::string, PHLMONITOR>   previousVirtualMonitors;
     std::string                                   previousFocusedMonitor;
@@ -775,6 +807,8 @@ void CMonitorStateTracker::rebuildVirtualMonitorsOnce(bool& unhid) {
         if (GONE && !std::ranges::contains(transitions, name, &std::pair<std::string, std::string>::first))
             transitions.emplace_back(name, "");
     }
+
+    transitioned = transitioned || !transitions.empty();
 
     // exactly one event per applied transition, in the order they were applied
     for (auto const& [physical, head] : transitions) {

@@ -1816,6 +1816,24 @@ static int luaCheckPointerFocusWindow(lua_State* L) {
     return luaResult(L, ::checkPointerFocusWindow(luaL_checkstring(L, 1)));
 }
 
+// split-monitor: where a monitor sits in XWayland's layout, relative to its physical output (a split
+// head's offset inside its output; 0,0 for an unsplit monitor). Not exposed through hyprctl.
+static SDispatchResult checkXWaylandOffset(const std::string& name, int x, int y) {
+    const auto MONITOR = State::monitorState()->query().name(name).run();
+    if (!MONITOR || !MONITOR->physicalMonitor())
+        return {.success = false, .error = std::format("No monitor {}", name)};
+
+    const auto OFFSET = MONITOR->xwaylandPosition() - MONITOR->physicalMonitor()->xwaylandPosition();
+    if (sc<int>(OFFSET.x) != x || sc<int>(OFFSET.y) != y)
+        return {.success = false, .error = std::format("{} XWayland offset is {},{}, expected {},{}", name, sc<int>(OFFSET.x), sc<int>(OFFSET.y), x, y)};
+
+    return {};
+}
+
+static int luaCheckXWaylandOffset(lua_State* L) {
+    return luaResult(L, ::checkXWaylandOffset(luaL_checkstring(L, 1), sc<int>(luaL_checkinteger(L, 2)), sc<int>(luaL_checkinteger(L, 3))));
+}
+
 static int luaCheckPointerFocusLayer(lua_State* L) {
     return luaResult(L, ::checkPointerFocusLayer(luaL_checkstring(L, 1)));
 }
@@ -1893,6 +1911,7 @@ APICALL EXPORT PLUGIN_DESCRIPTION_INFO PLUGIN_INIT(HANDLE handle) {
     addLuaFn("check_layer_rule", ::luaCheckLayerRule);
     addLuaFn("check_pointer_focus_window", ::luaCheckPointerFocusWindow);
     addLuaFn("check_pointer_focus_layer", ::luaCheckPointerFocusLayer);
+    addLuaFn("check_xwayland_offset", ::luaCheckXWaylandOffset);
     addLuaFn("check_pointer_focus_none", ::luaCheckPointerFocusNone);
     addLuaFn("set_pointer_focus_layer", ::luaSetPointerFocusLayer);
     addLuaFn("window_soft_focus", ::luaSoftFocusWindowByClass);

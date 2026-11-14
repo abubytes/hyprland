@@ -43,6 +43,10 @@ namespace State {
         // first logical monitor other than `except` that is on screen, or any other one if none is
         PHLMONITOR                             firstShownMonitorExcept(const Monitor::CMonitor* except) const;
 
+        // Split maximize leaves keyboard focus alone while a session lock is active; once unlocked,
+        // focus is moved off anything hidden (and an exclusive layer shown meanwhile gets it back).
+        void                                   onSessionUnlocked();
+
         void                                   add(PHLMONITOR mon);
         void                                   add(SP<Aquamarine::IOutput> output);
         void                                   remove(PHLMONITOR mon);
@@ -60,7 +64,7 @@ namespace State {
         // running (e.g. from a Lua hook fired by a focus change inside it) is applied by another pass
         // right after, never dropped.
         void                                       rebuildVirtualMonitors();
-        void                                       rebuildVirtualMonitorsOnce(bool& unhid);
+        void                                       rebuildVirtualMonitorsOnce(bool& unhid, bool& transitioned);
 
         // Split maximize: keyboard focus never stays on a hidden head (window, pinned window or layer).
         void enforceSplitHiddenFocus();
@@ -74,6 +78,7 @@ namespace State {
         bool                                       m_rebuilding        = false;
         bool                                       m_rebuildPending    = false;
         bool                                       m_focusCheckPending = false;
+        bool                                       m_resumeAfterUnlock = false;
 
         std::unordered_map<std::string, MONITORID> m_monitorIDMap;
 
