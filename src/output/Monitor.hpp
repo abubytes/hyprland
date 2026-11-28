@@ -232,7 +232,7 @@ namespace Monitor {
             DS_BLOCK_FAILED    = (1 << 11),
             DS_BLOCK_CM        = (1 << 12),
 
-            DS_CHECKS_COUNT = 14,
+            DS_CHECKS_COUNT = 13,
         };
 
         // keep in sync with socket1 output
@@ -383,6 +383,7 @@ namespace Monitor {
         PHLWINDOWREF                        m_autoHDRWindow;
         bool                                m_needsHDRupdate         = false;
         bool                                m_hdrMetadataFromSurface = false;
+        PHLWINDOWREF                        m_hdrMetadataWindow;
 
         std::optional<dev_t>                m_cachedAllocatorDRMDev;
         std::optional<dev_t>                m_cachedCompositorDRMDev;

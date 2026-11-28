@@ -200,7 +200,7 @@ eScreenshareError CScreenshareFrame::share(SP<IHLBuffer> buffer, const CRegion& 
     }
 
     // schedule a frame so that when a screenshare starts it isn't black until the output is updated
-    if (m_isFirst || m_session->m_type == SHARE_WORKSPACE) {
+    if (m_isFirst || m_session->m_type == SHARE_WINDOW || m_session->m_type == SHARE_WORKSPACE) {
         const auto PMONITOR = m_session->monitor();
         if (PMONITOR)
             PMONITOR->scheduleFrame(Aquamarine::IOutput::AQ_SCHEDULE_NEEDS_FRAME);
@@ -393,7 +393,7 @@ void CScreenshareFrame::renderNoScreenShareOverlays(Render::CRenderContext& ctx,
 
         // Rounding can leak pixels when a region capture shifts the mask relative to the output.
         const auto dontRound     = m_session->m_captureBox.pos() != Vector2D() || Fullscreen::controller()->isFullscreen(w, Fullscreen::FSMODE_FULLSCREEN);
-        const auto rounding      = dontRound ? 0 : w->presentation().rounding() * pMonitor->m_scale;
+        const auto rounding      = dontRound ? Math::SCornerRadii{} : w->presentation().rounding() * pMonitor->m_scale;
         const auto roundingPower = dontRound ? 2.0f : w->presentation().roundingPower();
         maskRect(CRectPassElement::SRectData{
             .box           = noScreenShareBox,
